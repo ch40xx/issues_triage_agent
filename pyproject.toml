@@ -1,20 +1,21 @@
 [project]
 name = "triage-agent"
 version = "0.1.0"
-description = "Add your description here"
+description = "GitHub issue-triage agent with LangGraph, local LLMs and human approval"
 readme = "README.md"
 authors = [
     { name = "ch40xx", email = "98457225+ch40xx@users.noreply.github.com" }
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.165.2",
     "langchain>=1.5.2",
     "langgraph>=1.2.25",
     "langgraph-checkpoint-sqlite>=3.1.3",
+    "openai>=3.66.0",
+    "pydantic>=2.14.4",
+    "uvicorn>=0.56.0",
 ]
-
-[project.scripts]
-triage-agent = "triage_agent:main"
 
 [build-system]
 requires = ["uv_build>=0.13.13,<0.14.0"]
@@ -22,6 +23,22 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.29.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+# vendored claude skills, not project code
+extend-exclude = [".claude"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# live-model tests are opt-in: `make smoke`
+addopts = "-m 'not ollama'"
+markers = ["ollama: needs a running local Ollama server"]

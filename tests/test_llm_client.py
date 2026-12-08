@@ -1,0 +1,121 @@
+import json
+import logging
+from types import SimpleNamespace
+
+import pytest
+from openai.types.chat import ChatCompletion
+
+from triage_agent import config
+from triage_agent.llm.client import chat, estimate_cost
+
+
+def make_response(
+    content: str | None = "bug",
+    reasoning: str | None = None,
+    finish_reason: str = "stop",
+    prompt_tokens: int = 10,
+    completion_tokens: int = 2,
+) -> ChatCompletion:
+    message = {"role": "assistant", "content": content}
+    if reasoning is not None:
+        message["reasoning"] = reasoning
+    # validate a real sdk object so tests break if the response shape we rely on changes
+    return ChatCompletion.model_validate(
+        {
+            "id": "x",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "qwen3.5:9b",
+            "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+            },
+        }
+    )
+
+
+class FakeCompletions:
+    def __init__(self, response=None, exc: Exception | None = None):
+        self.response = response
+        self.exc = exc
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.exc:
+            raise self.exc
+        return self.response
+
+
+def fake_client(completions: FakeCompletions):
+    return SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+
+MSGS = [{"role": "user", "content": "label this"}]
+
+
+def json_lines(caplog) -> list[dict]:
+    return [json.loads(r.getMessage()) for r in caplog.records if r.name == "triage_agent.llm"]
+
+
+def test_returns_text_and_usage():
+    result = chat(MSGS, model="qwen3.5:9b", client=fake_client(FakeCompletions(make_response())))
+    assert result.text == "bug"
+    assert result.usage.prompt_tokens == 10
+    assert result.usage.completion_tokens == 2
+    assert result.usage.est_cost_usd == 0.0
+    assert result.usage.latency_ms >= 0
+
+
+def test_thinking_off_sends_reasoning_effort_none():
+    completions = FakeCompletions(make_response())
+    chat(MSGS, client=fake_client(completions))
+    assert completions.calls[0]["reasoning_effort"] == "none"
+
+
+def test_thinking_on_omits_reasoning_effort():
+    completions = FakeCompletions(make_response(reasoning="hmm"))
+    result = chat(MSGS, thinking=True, client=fake_client(completions))
+    assert "reasoning_effort" not in completions.calls[0]
+    assert result.usage.reasoning_chars == 3
+
+
+def test_model_defaults_to_env(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "some-hosted-model")
+    completions = FakeCompletions(make_response())
+    result = chat(MSGS, client=fake_client(completions))
+    assert completions.calls[0]["model"] == "some-hosted-model"
+    assert result.usage.est_cost_usd is None
+
+
+def test_estimate_cost(monkeypatch):
+    monkeypatch.setitem(config.PRICES_PER_1M, "paid", (1.0, 4.0))
+    assert estimate_cost("paid", 1_000_000, 500_000) == pytest.approx(3.0)
+    assert estimate_cost("unknown", 10, 10) is None
+
+
+def test_logs_one_json_line_per_call(caplog):
+    caplog.set_level(logging.INFO, logger="triage_agent.llm")
+    chat(MSGS, model="qwen3.5:9b", client=fake_client(FakeCompletions(make_response())))
+    lines = json_lines(caplog)
+    assert len(lines) == 1
+    assert lines[0]["event"] == "llm_call"
+    assert {"model", "prompt_tokens", "completion_tokens", "latency_ms", "est_cost_usd"} <= set(
+        lines[0]
+    )
+
+
+def test_warns_when_truncated_to_empty(caplog):
+    caplog.set_level(logging.INFO, logger="triage_agent.llm")
+    resp = make_response(content="", reasoning="x" * 50, finish_reason="length")
+    chat(MSGS, thinking=True, client=fake_client(FakeCompletions(resp)))
+    assert any(line["event"] == "llm_empty_truncated" for line in json_lines(caplog))
+
+
+def test_failure_is_logged_and_reraised(caplog):
+    caplog.set_level(logging.INFO, logger="triage_agent.llm")
+    with pytest.raises(TimeoutError):
+        chat(MSGS, client=fake_client(FakeCompletions(exc=TimeoutError())))
+    assert json_lines(caplog)[-1]["event"] == "llm_call_failed"
