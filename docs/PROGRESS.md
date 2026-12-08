@@ -36,9 +36,15 @@ M2 — Graph core: done on `milestone-2-graph-core` (PR pending). M0 and M1 are 
 - M1: read-only GitHub fetcher, SQLite store, ground-truth rules, temporal split (`evals/splits/`), dataset stats, missing-info labelling (Claude + human audit, rubric v2), baseline on dev and holdout in `evals/results/`. ADRs 0004–0007, `docs/learnings/m1-data-baseline.md`.
 - M2: LangGraph triage graph (prepare → classify → [bug: regex version check → LLM missing-info] → finalize), explicit human route, bounded retry, step limit, per-node usage; `run_eval --system baseline|agent`. Dev: label macro-F1 0.68 vs 0.65 (CIs overlap), `other` recall 0.30 vs 0.13, missing-info recall 0.62 vs 0.38. ADR 0008, `docs/learnings/m2-graph-core.md`.
 
+## Handoff (2026-12-08, before /clear)
+- **State:** M0 and M1 are merged. M2 is PR #3 (CI green), waiting for the user to merge. After the merge, start from an up-to-date `main`.
+- **Pushing from this machine:** SSH needs a key passphrase and there's no prompt. Use `git -c 'credential.helper=!gh auth git-credential' push https://github.com/ch40xx/issues_triage_agent.git <branch>`.
+- **Data:** `data/triage.sqlite` is local and gitignored. It holds 1,348 issues, timelines, duplicates, and missing-info labels (rubric v2: Claude on 74 bugs plus 19 human audit labels and 1 skip; v1 labels are kept but inactive).
+- **Evals:** I run them (`make eval-dev SYSTEM=agent|baseline`). Compare systems only within one session, because Ollama isn't repeatable across sessions. The holdout is untouched since M1 and is reserved for M5.
+- **Working style:** the user approves each milestone plan. Inside an approved plan, make routine calls yourself and say what you decided.
+
 ## Next
-- Merge the M2 PR once CI is green.
-- Plan M3 (duplicates + per-run token budget). The duplicate data is thin (18 resolvable pairs), so fetching further back for duplicates is the first decision.
+- M3 plan (duplicates + per-run token budget). First decision: there are only 18 resolvable duplicate pairs. Fetch further back for duplicates only (no label cap), and decide how many pairs make precision@3 meaningful.
 - Put a read-only fine-grained `GITHUB_TOKEN` in `.env` (the first fetch used the gh login token in-memory).
 
 ## Open questions / pending decisions

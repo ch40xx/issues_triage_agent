@@ -11,6 +11,7 @@ GitHub issue-triage agent. For a newly opened issue in a mid-size Python OSS rep
 - Code lives in `src/triage_agent/` (imports: `triage_agent.*`).
 
 Plan: `private/ROADMAP.md` (gitignored). When planning, read only the Project 1 section unless I ask for more.
+The roadmap is the original plan and is partly stale: where it disagrees with the decisions in `docs/PROGRESS.md` or `docs/adr/`, those win (e.g. one model, no thread compaction, evals before MCP).
 Current state: @docs/PROGRESS.md
 
 ## How we work
