@@ -158,7 +158,11 @@ def build_graph(
     token_budget: int = RUN_TOKEN_BUDGET,
     dup_k: int = DUP_K,
     confirm_thinking: bool = False,
+    dups_only: bool = False,
 ):
+    """`dups_only` stops after the duplicate decision: the duplicate-pair eval scores nothing else,
+    and labelling those issues cost ~25% of a run's tokens for answers nobody read."""
+
     def guard(state: TriageState, llm_node: str) -> str:
         """Every edge into an llm node goes through here: over budget means stop, not call."""
         return BUDGET_STOP if tokens_used(state) >= token_budget else llm_node
@@ -298,13 +302,17 @@ def build_graph(
             missing = False
         return {"missing_info": missing, "route": route, "route_reason": reason}
 
+    def after_dups(state: TriageState) -> str:
+        return FINALIZE if dups_only else guard(state, CLASSIFY)
+
     def after_find(state: TriageState) -> str:
         # find_duplicates only sets a status when there's nothing worth confirming
-        return guard(state, CLASSIFY if "dup_status" in state else CONFIRM_DUP)
+        return after_dups(state) if "dup_status" in state else guard(state, CONFIRM_DUP)
 
     def after_confirm(state: TriageState) -> str:
-        more = state["dup_index"] < len(state["dup_candidates"])
-        return guard(state, CONFIRM_DUP if more else CLASSIFY)
+        if state["dup_index"] < len(state["dup_candidates"]):
+            return guard(state, CONFIRM_DUP)
+        return after_dups(state)
 
     def after_classify(state: TriageState) -> str:
         if state["classify_failed"]:
@@ -329,8 +337,10 @@ def build_graph(
     g.add_node(FINALIZE, finalize)
     g.add_edge(START, PREPARE)
     g.add_edge(PREPARE, FIND_DUPS)
-    g.add_conditional_edges(FIND_DUPS, after_find, [CONFIRM_DUP, CLASSIFY, BUDGET_STOP])
-    g.add_conditional_edges(CONFIRM_DUP, after_confirm, [CONFIRM_DUP, CLASSIFY, BUDGET_STOP])
+    g.add_conditional_edges(FIND_DUPS, after_find, [CONFIRM_DUP, CLASSIFY, BUDGET_STOP, FINALIZE])
+    g.add_conditional_edges(
+        CONFIRM_DUP, after_confirm, [CONFIRM_DUP, CLASSIFY, BUDGET_STOP, FINALIZE]
+    )
     g.add_conditional_edges(
         CLASSIFY, after_classify, [CLASSIFY, CHECK_VERSION, FINALIZE, BUDGET_STOP]
     )

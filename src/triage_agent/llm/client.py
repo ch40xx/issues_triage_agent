@@ -10,6 +10,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ValidationError
 
 from triage_agent.config import PRICES_PER_1M, Settings, get_settings
+from triage_agent.llm import answers
 
 logger = logging.getLogger("triage_agent.llm")
 
@@ -24,6 +25,8 @@ class Usage(BaseModel):
     # estimated from the text when the server sent reasoning but left it out of usage (ollama),
     # so the run budget still sees what thinking spent; 0 when the server counted it
     unreported_reasoning_tokens: int = 0
+    # subagent backend: nobody has answered this request yet; it's queued in the answer store
+    pending: bool = False
     latency_ms: float
     # None means "no price known", which is different from "free"
     est_cost_usd: float | None
@@ -43,6 +46,51 @@ class EmbedResult(BaseModel):
 # qwen's tokenizer runs ~4 chars per token on english; 3 overestimates, so a budget built on it
 # errs toward stopping early rather than late
 CHARS_PER_TOKEN_EST = 3
+
+
+def _est_tokens(chars: int) -> int:
+    return -(-chars // CHARS_PER_TOKEN_EST)
+
+
+def _from_answer_store(
+    messages: list[ChatCompletionMessageParam], response_format: dict[str, Any] | None
+) -> ChatResult:
+    """Subagent backend: the stored answer, or queue the request and come back pending."""
+    conn = answers.connect(get_settings().llm_answers_db)
+    try:
+        key = answers.request_key(list(messages), response_format)
+        hit = answers.lookup(conn, key)
+        if hit is None:
+            schema = response_format["json_schema"]["schema"] if response_format else None
+            answers.enqueue(conn, key, list(messages), schema)
+    finally:
+        conn.close()
+    if hit is None:
+        usage = Usage(
+            model="pending",
+            prompt_tokens=0,
+            completion_tokens=0,
+            reasoning_tokens=None,
+            reasoning_chars=0,
+            latency_ms=0.0,
+            est_cost_usd=None,
+            pending=True,
+        )
+        return ChatResult(text="", finish_reason="pending", usage=usage)
+    text, source = hit
+    # a subagent reports no per-request usage; estimates keep the run budget working
+    prompt_chars = sum(len(str(m.get("content") or "")) for m in messages)
+    usage = Usage(
+        model=source,
+        prompt_tokens=_est_tokens(prompt_chars),
+        completion_tokens=_est_tokens(len(text)),
+        reasoning_tokens=None,
+        reasoning_chars=0,
+        latency_ms=0.0,  # not measured; run meta says so
+        est_cost_usd=None,  # paid through the claude plan, not per token
+    )
+    logger.info(json.dumps({"event": "llm_answer_replayed", **usage.model_dump()}))
+    return ChatResult(text=text, finish_reason="stop", usage=usage)
 
 
 def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float | None:
@@ -88,6 +136,8 @@ def chat(
     client: OpenAI | None = None,
 ) -> ChatResult:
     settings = get_settings()
+    if settings.llm_backend == "subagent" and client is None:
+        return _from_answer_store(messages, response_format)
     model = model or settings.llm_model
     client = client or make_client(settings)
 
@@ -119,9 +169,7 @@ def chat(
     prompt_tokens = resp.usage.prompt_tokens if resp.usage else 0
     completion_tokens = resp.usage.completion_tokens if resp.usage else 0
     reasoning_tokens = details.reasoning_tokens if details else None
-    unreported = (
-        -(-len(reasoning) // CHARS_PER_TOKEN_EST) if reasoning and reasoning_tokens is None else 0
-    )
+    unreported = _est_tokens(len(reasoning)) if reasoning and reasoning_tokens is None else 0
 
     usage = Usage(
         model=model,
@@ -161,6 +209,8 @@ def chat_structured[T: BaseModel](
         },
     }
     result = chat(messages, response_format=response_format, **kwargs)
+    if result.usage.pending:
+        return None, result  # no answer yet, not a wrong one
     try:
         return schema.model_validate_json(result.text), result
     except ValidationError:

@@ -6,7 +6,9 @@ uv run python -m triage_agent.evals.run_eval --system agent --split dev --limit 
 
 import argparse
 import json
+import shutil
 import sqlite3
+import sys
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -29,6 +31,8 @@ from triage_agent.evals.retrieval import eval_pairs
 from triage_agent.graph import build as agent
 
 RESULTS_DIR = Path("evals/results")
+# rows of a run in progress; removed once the results file is written (gitignored)
+PARTIAL_DIR = RESULTS_DIR / ".partial"
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,7 @@ def make_agent_predict(
     dup_k: int = agent.DUP_K,
     token_budget: int = agent.RUN_TOKEN_BUDGET,
     confirm_thinking: bool = False,
+    dups_only: bool = False,
 ) -> PredictFn:
     retriever = EmbeddingRetriever(conn, repo, DEFAULT_RECIPE, get_settings().embed_model)
     # compile once, reuse for every issue
@@ -84,6 +89,7 @@ def make_agent_predict(
         token_budget=token_budget,
         dup_k=dup_k,
         confirm_thinking=confirm_thinking,
+        dups_only=dups_only,
     )
 
     def predict(issue: IssueIn) -> Prediction:
@@ -109,6 +115,10 @@ def make_agent_predict(
         )
 
     return predict
+
+
+def answer_sources(rows: list[dict[str, Any]]) -> list[str]:
+    return sorted({u["model"] for r in rows for u in r["usages"] if "model" in u})
 
 
 PROMPT_HASHES: dict[str, Callable[[], str]] = {
@@ -177,48 +187,131 @@ def label_agreement(by_source: dict[str, dict[int, bool]], numbers: set[int]) ->
     return out
 
 
+class RowPending(Exception):
+    """The issue needs answers nobody has written yet (subagent backend); it runs again later."""
+
+
+class RunIncomplete(Exception):
+    def __init__(self, pending: list[int]):
+        super().__init__(f"{len(pending)} issues wait on answers")
+        self.pending = pending
+
+
+def check_answered(pred: Prediction) -> None:
+    if any(u.get("pending") for u in pred.usages):
+        raise RowPending
+
+
+def load_rows(path: Path) -> dict[int, dict[str, Any]]:
+    done = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # a hard kill tore the line being written; that row runs again
+            done[row["number"]] = row
+    return done
+
+
+def run_rows(
+    numbers: list[int],
+    make_row: Callable[[int], dict[str, Any]],
+    checkpoint: Path | None,
+    what: str,
+) -> list[dict[str, Any]]:
+    """Rows in `numbers` order. Each finished row is appended to `checkpoint` right away, so a
+    stopped run keeps its work and a rerun on the same checkpoint does only what's left.
+
+    A row still waiting on answers isn't kept, but the loop goes on: every issue queues its
+    requests in one pass, then RunIncomplete says which ones to rerun once they're answered."""
+    done = load_rows(checkpoint) if checkpoint else {}
+    todo = [n for n in numbers if n not in done]
+    t0, total, start = time.perf_counter(), len(numbers), len(numbers) - len(todo)
+    out = None
+    if checkpoint:
+        text = checkpoint.read_text() if checkpoint.exists() else ""
+        torn = bool(text) and not text.endswith("\n")
+        out = checkpoint.open("a")
+        if torn:
+            out.write("\n")  # don't glue the next row onto a torn one
+    pending = []
+    try:
+        for i, n in enumerate(todo, 1):
+            try:
+                row = make_row(n)
+            except RowPending:
+                pending.append(n)
+                continue
+            done[n] = row
+            if out:
+                out.write(json.dumps(row) + "\n")
+                out.flush()
+            if i == 1 or i % 10 == 0 or i == len(todo):
+                # stderr, from the first row on: a silent 20-minute run looks the same as a hung one
+                elapsed = time.perf_counter() - t0
+                left = elapsed / i * (len(todo) - i)
+                print(
+                    f"{what} {start + i}/{total}  {elapsed / 60:.1f} min  "
+                    f"~{left / 60:.1f} min left",
+                    file=sys.stderr,
+                    flush=True,
+                )
+    finally:
+        if out:
+            out.close()
+    if pending:
+        raise RunIncomplete(pending)
+    return [done[n] for n in numbers]
+
+
 def evaluate(
     conn: sqlite3.Connection,
     repo: str,
     examples: list[dict],
     classes: tuple[str, ...],
     predict_fn: PredictFn = baseline_predict,
+    *,
+    checkpoint: Path | None = None,
 ) -> dict[str, Any]:
     labels = store.missing_info_labels(conn, repo)
-    rows = []
-    for ex in examples:
-        issue = store.get_issue(conn, repo, ex["number"])
-        if issue is None:
-            raise LookupError(f"issue {ex['number']} in split but not in the store")
-        pred = predict_fn(IssueIn(issue.number, issue.title, issue.body, issue.created_at))
-        costs = [u["est_cost_usd"] for u in pred.usages]
-        rows.append(
-            {
-                "number": ex["number"],
-                "true": ex["label"],
-                "pred": row_label(pred),
-                "route": pred.route,
-                "missing_true": labels[ex["number"]][0]
-                if ex["label"] == "bug" and ex["number"] in labels
-                else None,
-                "missing_source": labels[ex["number"]][1]
-                if ex["label"] == "bug" and ex["number"] in labels
-                else None,
-                "missing_pred": pred.missing_info,
-                "route_reason": pred.route_reason,
-                "duplicate_of": pred.duplicate_of,
-                "dup_status": pred.dup_status,
-                "dup_reason": pred.dup_reason,
-                "dup_candidates": pred.dup_candidates,
-                "llm_calls": len(pred.usages),
-                "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
-                "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),
-                "latency_ms": round(sum(u["latency_ms"] for u in pred.usages), 1),
-                "est_cost_usd": None if None in costs else sum(costs),
-                "usages": [{k: v for k, v in u.items() if k != "model"} for u in pred.usages],
-            }
-        )
+    gold = {ex["number"]: ex["label"] for ex in examples}
 
+    def make_row(number: int) -> dict[str, Any]:
+        issue = store.get_issue(conn, repo, number)
+        if issue is None:
+            raise LookupError(f"issue {number} in split but not in the store")
+        ex = {"number": number, "label": gold[number]}
+        pred = predict_fn(IssueIn(issue.number, issue.title, issue.body, issue.created_at))
+        check_answered(pred)
+        costs = [u["est_cost_usd"] for u in pred.usages]
+        return {
+            "number": ex["number"],
+            "true": ex["label"],
+            "pred": row_label(pred),
+            "route": pred.route,
+            "missing_true": labels[ex["number"]][0]
+            if ex["label"] == "bug" and ex["number"] in labels
+            else None,
+            "missing_source": labels[ex["number"]][1]
+            if ex["label"] == "bug" and ex["number"] in labels
+            else None,
+            "missing_pred": pred.missing_info,
+            "route_reason": pred.route_reason,
+            "duplicate_of": pred.duplicate_of,
+            "dup_status": pred.dup_status,
+            "dup_reason": pred.dup_reason,
+            "dup_candidates": pred.dup_candidates,
+            "llm_calls": len(pred.usages),
+            "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
+            "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),
+            "latency_ms": round(sum(u["latency_ms"] for u in pred.usages), 1),
+            "est_cost_usd": None if None in costs else sum(costs),
+            # model kept per call: under the subagent backend it names who answered
+            "usages": pred.usages,
+        }
+
+    rows = run_rows(list(gold), make_row, checkpoint, "labels")
     y_true = [r["true"] for r in rows]
     y_pred = [r["pred"] for r in rows]
     pairs = list(zip(y_true, y_pred, strict=True))
@@ -350,27 +443,31 @@ def evaluate_duplicates(
     label_rows: list[dict[str, Any]],
     predict_fn: PredictFn,
     limit: int | None = None,
+    *,
+    checkpoint: Path | None = None,
 ) -> dict[str, Any]:
     pairs, leaky = eval_pairs(conn, repo, split)
-    pairs = pairs[:limit]
-    marked = {p["duplicate"] for p in pairs}
-    pair_rows = []
-    for p in pairs:
+    by_number = {p["duplicate"]: p for p in pairs[:limit]}
+    marked = set(by_number)
+
+    def make_row(number: int) -> dict[str, Any]:
+        p = by_number[number]
         pred = predict_fn(IssueIn(p["duplicate"], p["title"], p["body"], p["created_at"]))
-        pair_rows.append(
-            {
-                "number": p["duplicate"],
-                "original": p["original"],
-                "source": p["source"],
-                "duplicate_of": pred.duplicate_of,
-                "dup_status": pred.dup_status,
-                "dup_reason": pred.dup_reason,
-                "dup_candidates": pred.dup_candidates,
-                "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
-                "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),
-                "route_reason": None,
-            }
-        )
+        check_answered(pred)
+        return {
+            "number": p["duplicate"],
+            "original": p["original"],
+            "source": p["source"],
+            "duplicate_of": pred.duplicate_of,
+            "dup_status": pred.dup_status,
+            "dup_reason": pred.dup_reason,
+            "dup_candidates": pred.dup_candidates,
+            "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
+            "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),
+            "route_reason": None,
+        }
+
+    pair_rows = run_rows(list(by_number), make_row, checkpoint, "pairs")
     # the label set doubles as negatives; a few of its issues may be unmarked duplicates
     negatives = [r for r in label_rows if r["number"] not in marked]
     return {
@@ -405,7 +502,19 @@ def main() -> None:
         action="store_true",
         help="run on holdout before labels and the human audit are complete",
     )
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        help="a stopped run's rows dir (printed when it started): finish it with its own args",
+    )
     args = parser.parse_args()
+    resume = args.resume
+    if resume:
+        saved = json.loads((resume / "run.json").read_text())
+        args = argparse.Namespace(**saved["args"], resume=resume)
+        # rows from two prompt versions in one results file would measure neither
+        if saved["prompt_sha256"] != PROMPT_HASHES[args.system]():
+            parser.error("prompts changed since that run started; start a new run instead")
 
     split_doc = load_split(split_path(args.repo))
     examples = split_doc[args.split][: args.limit]
@@ -420,24 +529,62 @@ def main() -> None:
         parser.error("; ".join(blockers))
 
     settings = get_settings()
-    started = datetime.now(UTC)
     t0 = time.perf_counter()
+    if resume:
+        rows_dir, started = resume, datetime.fromisoformat(saved["started_at"])
+    else:
+        started = datetime.now(UTC)
+        rows_dir = PARTIAL_DIR / f"{args.system}-{args.split}-{started:%Y%m%dT%H%M%S}"
+        rows_dir.mkdir(parents=True)
+        saved = {
+            "args": {k: v for k, v in vars(args).items() if k != "resume"},
+            "prompt_sha256": PROMPT_HASHES[args.system](),
+            "started_at": started.isoformat(timespec="seconds"),
+            "git_start": git_state(),
+        }
+        (rows_dir / "run.json").write_text(json.dumps(saved, indent=1) + "\n")
+    print(f"rows -> {rows_dir}  (if stopped: --resume {rows_dir})", file=sys.stderr, flush=True)
+
+    agent_kw = {
+        "dup_threshold": args.dup_threshold,
+        "dup_k": args.dup_k,
+        "token_budget": args.token_budget,
+        "confirm_thinking": args.confirm_thinking,
+    }
     if args.system == "agent":
-        predict = make_agent_predict(
-            conn,
-            args.repo,
-            dup_threshold=args.dup_threshold,
-            dup_k=args.dup_k,
-            token_budget=args.token_budget,
-            confirm_thinking=args.confirm_thinking,
-        )
+        predict = make_agent_predict(conn, args.repo, **agent_kw)
     else:
         predict = baseline_predict
-    result = evaluate(conn, args.repo, examples, lm.classes, predict)
-    if args.system == "agent" and not args.skip_dups:
-        result["duplicates"] = evaluate_duplicates(
-            conn, args.repo, args.split, result["predictions"], predict, args.limit
+    waiting: list[int] = []
+    try:
+        result = evaluate(
+            conn, args.repo, examples, lm.classes, predict, checkpoint=rows_dir / "labels.jsonl"
         )
+    except RunIncomplete as e:
+        waiting += e.pending
+        result = {"predictions": []}
+    if args.system == "agent" and not args.skip_dups:
+        try:
+            result["duplicates"] = evaluate_duplicates(
+                conn,
+                args.repo,
+                args.split,
+                result["predictions"],
+                make_agent_predict(conn, args.repo, dups_only=True, **agent_kw),
+                args.limit,
+                checkpoint=rows_dir / "pairs.jsonl",
+            )
+        except RunIncomplete as e:
+            waiting += e.pending
+    if waiting:
+        # subagent backend: this pass queued what it could; answer the queue, then resume
+        print(
+            f"{len(waiting)} issues wait on answers. Next: "
+            "`python -m triage_agent.llm.answers export`, answer the batches, `... import`, "
+            f"then `run_eval --resume {rows_dir}`",
+            file=sys.stderr,
+        )
+        sys.exit(3)
     doc = {
         "meta": {
             "kind": args.system,
@@ -448,8 +595,16 @@ def main() -> None:
             "split_file": str(split_path(args.repo)),
             "label_map_sha256": lm.sha256,
             "prompt_sha256": PROMPT_HASHES[args.system](),
-            "model": settings.llm_model,
-            "model_digest": model_digest(settings.llm_model),
+            "llm_backend": settings.llm_backend,
+            # subagent backend: whoever answered, read from the rows rather than from config
+            "model": settings.llm_model
+            if settings.llm_backend == "local"
+            else answer_sources(result["predictions"]),
+            "model_digest": model_digest(settings.llm_model)
+            if settings.llm_backend == "local"
+            else None,
+            # stored answers carry no timing: latency figures are only real for the local backend
+            "latency_measured": settings.llm_backend == "local",
             "temperature": 0.0,
             # per llm node; only confirm_duplicate can turn it on, and only as an experiment
             "thinking": {"confirm_duplicate": args.confirm_thinking}
@@ -467,8 +622,11 @@ def main() -> None:
                 if args.system == "agent"
                 else {}
             ),
+            "git_start": saved["git_start"],
             "git": git_state(),
             "started_at": started.isoformat(timespec="seconds"),
+            # a resumed run's duration covers the last stretch only; model time is in usage
+            "resumed": resume is not None,
             "duration_s": round(time.perf_counter() - t0, 1),
         },
         **result,
@@ -476,6 +634,7 @@ def main() -> None:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out = RESULTS_DIR / f"{args.system}-{args.split}-{started:%Y%m%dT%H%M%S}.json"
     out.write_text(json.dumps(doc, indent=1) + "\n")
+    shutil.rmtree(rows_dir)  # every row is in the results file now
     print(json.dumps(doc["metrics"], indent=1))
     if "duplicates" in doc:
         print(json.dumps(doc["duplicates"]["metrics"], indent=1))

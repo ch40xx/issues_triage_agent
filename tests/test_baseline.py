@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from tests.test_llm_client import FakeCompletions, fake_client, make_response
@@ -5,7 +7,14 @@ from triage_agent import baseline
 from triage_agent.data import store
 from triage_agent.data.label_missing import audit_sample, import_labels, label_loop, queue
 from triage_agent.evals import metrics
-from triage_agent.evals.run_eval import Prediction, evaluate, holdout_blockers, unlabeled_bugs
+from triage_agent.evals.run_eval import (
+    Prediction,
+    RunIncomplete,
+    evaluate,
+    holdout_blockers,
+    load_rows,
+    unlabeled_bugs,
+)
 from triage_agent.text import TRUNCATION_MARKER, clean_body
 
 REPO = "pytest-dev/pytest"
@@ -108,6 +117,65 @@ def test_evaluate_counts_parse_failures_and_missing_info():
     assert m["usage"]["model_seconds_total"] == 0.3
     assert m["usage"]["by_node"]["baseline"]["calls"] == 3
     assert unlabeled_bugs(examples, {1: True}) == [3]
+
+
+def test_killed_run_keeps_finished_rows_and_resume_skips_them(tmp_path):
+    conn = store.connect(":memory:")
+    _issues(conn, (1, 2, 3))
+    examples = [{"number": n, "label": "bug"} for n in (1, 2, 3)]
+    classes = ("bug", "feature", "docs", "other")
+    rows = tmp_path / "labels.jsonl"
+    seen = []
+
+    def predict(issue):
+        seen.append(issue.number)
+        return Prediction("bug", False, "auto", [_usage()])
+
+    def killed_at_3(issue):
+        if issue.number == 3:
+            raise KeyboardInterrupt  # ctrl-c, or the task being stopped mid-run
+        return predict(issue)
+
+    with pytest.raises(KeyboardInterrupt):
+        evaluate(conn, REPO, examples, classes, killed_at_3, checkpoint=rows)
+    assert [json.loads(line)["number"] for line in rows.read_text().splitlines()] == [1, 2]
+
+    # a hard kill can tear the line being written; that row just runs again
+    with rows.open("a") as f:
+        f.write('{"number": 3, "tr')
+    seen.clear()
+    out = evaluate(conn, REPO, examples, classes, predict, checkpoint=rows)
+    assert seen == [3]
+    assert [r["number"] for r in out["predictions"]] == [1, 2, 3]
+    assert out["metrics"]["label"]["accuracy"] == 1.0
+    # the file itself must still resume: the rerun row can't be glued onto the torn one
+    assert set(load_rows(rows)) == {1, 2, 3}
+
+
+def test_rows_waiting_on_answers_stay_out_of_the_checkpoint_until_answered(tmp_path):
+    conn = store.connect(":memory:")
+    _issues(conn, (1, 2, 3))
+    examples = [{"number": n, "label": "bug"} for n in (1, 2, 3)]
+    classes = ("bug", "feature", "docs", "other")
+    rows = tmp_path / "labels.jsonl"
+    answered = {1, 3}
+    seen = []
+
+    def predict(issue):
+        seen.append(issue.number)
+        usage = _usage() | {"pending": issue.number not in answered}
+        return Prediction("bug", False, "auto", [usage])
+
+    # issue 3 still runs after 2 is found waiting: one pass queues every issue's requests
+    with pytest.raises(RunIncomplete) as err:
+        evaluate(conn, REPO, examples, classes, predict, checkpoint=rows)
+    assert err.value.pending == [2] and seen == [1, 2, 3]
+    assert set(load_rows(rows)) == {1, 3}
+
+    answered.add(2)
+    seen.clear()
+    out = evaluate(conn, REPO, examples, classes, predict, checkpoint=rows)
+    assert seen == [2] and [r["number"] for r in out["predictions"]] == [1, 2, 3]
 
 
 def test_human_route_scores_as_wrong_and_is_reported():

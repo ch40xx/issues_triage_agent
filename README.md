@@ -5,8 +5,9 @@ label, flags missing reproduction info, suggests likely duplicates and drafts a 
 every write. It is evaluated against maintainer labels on a held-out set of real issues and compared with a
 single-prompt baseline.
 
-**Status:** Milestone 2 (graph core) is done: classification and missing-info detection. Duplicates (M3) and
-human approval with drafting (M4) come next. The agent hasn't been run on the holdout yet; that's M5.
+**Status:** Milestones 2–3 are done: classification, missing-info detection, duplicate search with a per-run
+token budget. Human approval with drafting (M4) comes next. The agent hasn't been run on the holdout yet;
+that's M5.
 
 ## Dataset
 
@@ -65,6 +66,32 @@ result: the prompts were tuned on this set, for 2 rounds out of a budget of 3. S
 The label confidence intervals overlap, so the label gain isn't established yet. The missing-info gain rests on
 only 8 positive examples. Both need the holdout run in M5.
 
+## Duplicates (M3): search, then one judgement per candidate
+
+```
+prepare → find_duplicates (embeddings, earlier issues only) → confirm_duplicate ×k (LLM) → classify → …
+```
+Code retrieves the k = 3 most similar *earlier* issues; the model then judges each candidate in its own call
+(`same` / `related` / `different`, plus the detail both issues share). Every edge into an LLM node checks a
+per-run token budget first. See [ADR 0009](docs/adr/0009-duplicate-search.md) and
+[ADR 0010](docs/adr/0010-run-token-budget.md).
+
+**Dev set, `qwen3.5:9b`, iteration numbers** (135 marked duplicate pairs, 158 unmarked issues). Judging the
+three candidates in one prompt over-claimed; one call per candidate fixed most of it. Sources:
+[`agent-dev-20261208T140203.json`](evals/results/agent-dev-20261208T140203.json) and
+[`agent-dev-20261208T142339.json`](evals/results/agent-dev-20261208T142339.json).
+
+| Metric | 3 candidates per prompt | 1 candidate per call |
+|---|---|---|
+| Recall (the marked original proposed) | 0.36 | 0.33 |
+| Original among the 3 retrieved (recall ceiling) | 0.41 | 0.41 |
+| Claims a duplicate when the original wasn't retrieved | 0.50 | 0.23 |
+| False-duplicate rate on unmarked issues (an upper bound) | 0.53 | 0.16 |
+| Run tokens p50 / p95 (budget 10k) | 3.0k / 6.7k | 4.7k / 8.3k |
+
+Most of the missing recall is retrieval's, not the judge's. Nobody marks every duplicate, so some "false"
+proposals are real duplicates; the false-duplicate rate is pessimistic.
+
 ## Run it
 
 Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) with `qwen3.5:9b` pulled.
@@ -82,6 +109,11 @@ make split         # temporal split -> evals/splits/, stats -> evals/results/
 make label-audit   # blind human labels on the 20-issue audit sample
 make eval-dev      # agent on dev (SYSTEM=baseline for the baseline); `make eval` = holdout
 ```
+
+Evals print progress as they go and keep finished rows, so a stopped run continues with
+`run_eval --resume <dir>`. `make eval-dev BACKEND=subagent` runs without the GPU: Claude Code subagents answer
+the model's requests in batches (`make answers-export`, then import), which puts a different model under
+test. See [ADR 0011](docs/adr/0011-eval-runs-and-backends.md).
 
 Configuration is through environment variables; see `.env.example`.
 

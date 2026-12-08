@@ -325,3 +325,15 @@ def test_budget_counts_thinking_the_server_did_not_report():
     result = triage("t", COMPLETE_BUG, created_at="2024-01-01T00:00:00Z", graph=graph)
     assert completions.calls == [CONFIRM_DUP]
     assert result.route_reason == "token budget exceeded"
+
+
+def test_dups_only_graph_judges_candidates_and_skips_labelling():
+    # duplicate pairs are scored on duplicates alone: their classify/missing-info answers were
+    # computed on every eval run and thrown away
+    result, completions, _ = run_dups(
+        [judged("", "different"), judged("KeyError", "same")], dups_only=True
+    )
+    assert completions.calls == [CONFIRM_DUP, CONFIRM_DUP]
+    assert (result.duplicate_of, result.label) == (8, None)
+    result, completions, _ = run_dups(scores=(), dups_only=True)
+    assert completions.calls == [] and result.dup_status == "no_candidates"
