@@ -43,7 +43,13 @@ def git_state() -> dict[str, Any]:
     def run(*cmd: str) -> str:
         return subprocess.run(cmd, capture_output=True, text=True, check=False).stdout.strip()
 
-    return {"commit": run("git", "rev-parse", "HEAD"), "dirty": bool(run("git", "status", "-s"))}
+    # list the files, not just a flag: a dirty tree is only a problem if code changed
+    changed = [line[3:] for line in run("git", "status", "--porcelain").splitlines()]
+    return {
+        "commit": run("git", "rev-parse", "HEAD"),
+        "dirty": bool(changed),
+        "dirty_files": changed,
+    }
 
 
 def unlabeled_bugs(examples: list[dict], labels: dict) -> list[int]:
