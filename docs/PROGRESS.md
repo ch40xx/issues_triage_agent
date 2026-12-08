@@ -1,11 +1,11 @@
 # Progress
 
 ## Current milestone
-M1 — Data + baseline: code done on `milestone-1-data-baseline` (stacked on `milestone-0-scaffold`; neither pushed). Waiting on your missing-info hand labels, then the holdout run.
+M1 — Data + baseline: done on `milestone-1-data-baseline` (PR #2, stacked on PR #1). Latest commits not pushed yet. Next: merge M0, retarget + rebase M1, merge, then plan M2.
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
-- [~] M1 Data + baseline (holdout run pending hand labels): fetch script, SQLite schema, label-provenance check, temporal split, duplicate ground truth, single-prompt baseline numbers
+- [x] M1 Data + baseline: fetch script, SQLite schema, label-provenance check, temporal split, duplicate ground truth, single-prompt baseline numbers
 - [ ] M2 Graph core: state schema, classify + missing-info nodes, pydantic structured output, max-step limit, needs-human route
 - [ ] M3 Duplicates + budgets: embedding index (time-filtered), find_duplicates + confirm node, per-run token budget
 - [ ] M4 Human in the loop: draft node, interrupt, approval endpoints, checkpoint/resume test, idempotent apply to actions table
@@ -33,17 +33,17 @@ M1 — Data + baseline: code done on `milestone-1-data-baseline` (stacked on `mi
 
 ## Done
 - M0: FastAPI `/health`; `llm/client.py` (one JSON log line per call: tokens, reasoning chars, latency, est. cost; thinking off by default); unit tests with an injected fake client; `make smoke` live test; two-stage Dockerfile; Makefile; GitHub Actions CI (lint + tests). ADRs 0001–0003, `docs/learnings/m0-scaffold.md`.
-- M1 (code): read-only GitHub fetcher, SQLite store, ground-truth rules, temporal split (`evals/splits/`), dataset stats + dev baseline run in `evals/results/`, missing-info labeller. ADRs 0004–0005, `docs/learnings/m1-data-baseline.md`.
+- M1: read-only GitHub fetcher, SQLite store, ground-truth rules, temporal split (`evals/splits/`), dataset stats, missing-info labelling (Claude + human audit, rubric v2), baseline on dev and holdout in `evals/results/`. ADRs 0004–0007, `docs/learnings/m1-data-baseline.md`.
 
 ## Next
-- You: `make label` (44 holdout bugs first, then 30 dev bugs; progress saves after each answer).
-- Then `make eval` → first holdout baseline numbers; commit the results file; close M1.
-- Push + PRs for M0 and M1 when you say so (M1 is stacked on M0).
+- Merge PR #1 (M0) once CI runs; then retarget PR #2 to `main`, rebase, merge.
+- Plan M2 (graph core). Holdout baseline to beat: see the README table / `evals/results/baseline-holdout-20261208T101026.json`.
 - Put a read-only fine-grained `GITHUB_TOKEN` in `.env` (the first fetch used the gh login token in-memory).
 
 ## Open questions / pending decisions
 - Only 18 resolvable duplicate pairs in the fetched range — too few for a meaningful precision@3 in M3. Fetch further back for duplicates only (no label cap)?
-- Dev baseline mostly misses `other` (see the dev results file): M2 prompt/class-definition question.
+- Baseline weak spots (holdout results file): `other` recall 0.18 (mostly called `bug`), docs recall 0.45, and missing-info almost never flagged (1 of 44 bugs). Missing-info criterion 3 (pytest version) is checkable with a regex: deterministic node in M2?
+- Human/Claude labeller disagreements under v2 (12647, 13770, 13965, 14456, 15005): two are pytest's own dev checkout counted as a version. Worth a rubric note if missing-info becomes a headline metric.
 - Container → host Ollama: keep `--network host`, or add a ufw rule for `docker0` → 11434? Matters for Compose in M7.
 - "Needs human" rule for M2: explicit `needs_human` output vs 3-sample agreement.
 

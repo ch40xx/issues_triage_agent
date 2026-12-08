@@ -25,3 +25,12 @@
   stays unknown.
 - **Issue-type timeline events** (`issue_type_added`) record who set the type but not the type's name. The
   current `issue.type` supplies the name, and the event supplies who set it.
+- **The first rubric was stricter than the maintainers.** Human and Claude agreed on 11 of 17 under v1, mostly
+  over Python versions that pytest's own bug template never asks for. Rubric v2 follows the template, and labels
+  are stored per rubric version so old labels can't mix in silently.
+- **A gate needs an explicit way out.** The audit gate demanded a label for every sampled issue, so a skip
+  ("can't judge") blocked `make eval` forever. Skips are now recorded and count as handled.
+- **A dirty-tree flag is too blunt.** An unrelated deleted file marked every run `dirty`. Results now list the
+  uncommitted files, so a reader can see whether any code changed.
+- **0.0 precision isn't always a bug.** On the holdout, the baseline flagged missing info on only 1 of 44 bugs,
+  and that one was wrong. The metric was right; the model almost never says "missing".
