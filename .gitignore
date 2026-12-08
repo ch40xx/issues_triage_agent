@@ -1,5 +1,6 @@
 # private planning — stays local, Claude Code can still read it
 private/
+brain/
 
 # secrets and local settings
 .env

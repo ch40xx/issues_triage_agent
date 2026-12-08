@@ -1,7 +1,14 @@
 # CLAUDE.md
 
 ## Project
-<!-- Filled in during kickoff: 3–5 lines on the problem, the users, and what counts as done. -->
+GitHub issue-triage agent. For a newly opened issue in a mid-size Python OSS repo it proposes a type label, flags missing repro info, suggests duplicates, and drafts a reply. A maintainer approves every write.
+- LLM decides: label, missing-info, "is this candidate really a duplicate", draft reply.
+- Code decides: fetching, embedding search, graph routing, budgets, retries, approval gating, logging, cost.
+- Triage input is title + body as opened. Never comments or labels: that leaks the answer into evals.
+- Writes go to a local actions table (or a sandbox repo). Never to the source repo.
+- One local model (`qwen3.5:9b`) for every step; thinking off unless evals show a step needs it.
+- Done = agent vs single-prompt baseline on a temporal holdout, numbers in `evals/results/`, runs via Docker.
+- Code lives in `src/triage_agent/` (imports: `triage_agent.*`).
 
 Plan: `private/ROADMAP.md` (gitignored). When planning, read only the Project 1 section unless I ask for more.
 Current state: @docs/PROGRESS.md
@@ -14,13 +21,15 @@ I'm learning LangGraph and agent engineering through this project. I need to be 
 - **`# TODO(me)` blocks are mine.** Give hints, not code.
 - **When I ask for a review, review.** Don't rewrite unless I ask you to.
 - Keep diffs small. One bounded change at a time.
+- Each milestone is its own branch (`milestone-N-<slug>`) off `main`, opened as a PR and squash-merged when the milestone's tests pass. Never commit straight to `main`.
 - `README.md` is the public front page for interviewers. Keep it accurate as features land.
 - At the end of a milestone: update PROGRESS.md, add an ADR in `docs/adr/` for any design decision, and add a short note to `docs/learnings/` covering what was new and what broke.
+- `brain/` is your own working memory (gotchas, in-progress notes) — write there freely, it's gitignored. It does not replace `docs/adr/` or `docs/learnings/`: those are the human-readable record for anyone reading this repo, and still get written at the end of every milestone regardless of what's in `brain/`.
 
 ## Engineering rules
 - Python 3.12, `uv`, `ruff`, `pytest`, type hints, `pydantic` for schemas.
 - Use deterministic code for predictable steps. Use the LLM only for ambiguous judgment calls, and justify each LLM call site.
-- All model calls go through `app/llm/client.py`, an OpenAI-compatible client. It logs model, input/output tokens, latency and estimated cost for every call. Default is local Ollama (`http://localhost:11434/v1`); hosted models are selected by env var.
+- All model calls go through `src/triage_agent/llm/client.py`, an OpenAI-compatible client. It logs model, input/output tokens, latency and estimated cost for every call. Default is local Ollama (`http://localhost:11434/v1`); hosted models are selected by env var.
 - Every graph has explicit stop conditions and a max-step limit.
 - Tools with side effects need human approval and idempotency keys.
 - Unit tests make no network calls; LLM responses are mocked or recorded. Evals live in `evals/` and run with `make eval`.
@@ -42,8 +51,9 @@ reviews: sonnet subagent for risky changes
 docs: context7 before unfamiliar APIs
 
 ## Commands
-<!-- Filled in during Milestone 0 -->
-- `uv run pytest -q`
-- `uv run ruff check . && uv run ruff format --check .`
-- `make eval`
-- `docker compose up`
+- `make test` — unit tests, no network (`uv run pytest -q`)
+- `make lint` / `make fmt` — ruff check + format check / autofix
+- `make smoke` — one live call to local Ollama
+- `make run` — API with reload on :8000
+- `make docker-build && make docker-run` — container on host network
+- later: `make eval` (M1+), `docker compose up` (M7)

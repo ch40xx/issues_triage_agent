@@ -1,0 +1,120 @@
+"""Single entry point for every model call: one place to log tokens, latency and cost."""
+
+import json
+import logging
+import time
+
+from openai import OpenAI
+from openai.types.chat import ChatCompletionMessageParam
+from pydantic import BaseModel
+
+from triage_agent.config import PRICES_PER_1M, Settings, get_settings
+
+logger = logging.getLogger("triage_agent.llm")
+
+
+class Usage(BaseModel):
+    model: str
+    prompt_tokens: int
+    completion_tokens: int
+    # ollama doesn't report reasoning tokens separately, so also keep the reasoning text length
+    reasoning_tokens: int | None
+    reasoning_chars: int
+    latency_ms: float
+    # None means "no price known", which is different from "free"
+    est_cost_usd: float | None
+
+
+class ChatResult(BaseModel):
+    text: str
+    finish_reason: str | None
+    usage: Usage
+
+
+def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float | None:
+    price = PRICES_PER_1M.get(model)
+    if price is None:
+        return None
+    price_in, price_out = price
+    return (prompt_tokens * price_in + completion_tokens * price_out) / 1_000_000
+
+
+def make_client(settings: Settings) -> OpenAI:
+    # the sdk already retries connection errors / 429 / 5xx with backoff
+    return OpenAI(
+        base_url=settings.llm_base_url,
+        api_key=settings.llm_api_key,
+        timeout=settings.llm_timeout_s,
+        max_retries=settings.llm_max_retries,
+    )
+
+
+def chat(
+    messages: list[ChatCompletionMessageParam],
+    *,
+    model: str | None = None,
+    max_tokens: int = 512,
+    temperature: float = 0.0,
+    thinking: bool = False,
+    client: OpenAI | None = None,
+) -> ChatResult:
+    settings = get_settings()
+    model = model or settings.llm_model
+    client = client or make_client(settings)
+
+    kwargs = {}
+    if not thinking:
+        # qwen3.5 thinks by default and can burn the whole max_tokens on it, returning ""
+        kwargs["reasoning_effort"] = "none"
+
+    start = time.perf_counter()
+    try:
+        resp = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            **kwargs,
+        )
+    except Exception as exc:
+        latency_ms = (time.perf_counter() - start) * 1000
+        logger.error(
+            json.dumps(
+                {
+                    "event": "llm_call_failed",
+                    "model": model,
+                    "latency_ms": round(latency_ms, 1),
+                    "error": type(exc).__name__,
+                }
+            )
+        )
+        raise
+    latency_ms = (time.perf_counter() - start) * 1000
+
+    choice = resp.choices[0]
+    text = choice.message.content or ""
+    reasoning = getattr(choice.message, "reasoning", None) or ""
+    details = resp.usage.completion_tokens_details if resp.usage else None
+    prompt_tokens = resp.usage.prompt_tokens if resp.usage else 0
+    completion_tokens = resp.usage.completion_tokens if resp.usage else 0
+
+    usage = Usage(
+        model=model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        reasoning_tokens=details.reasoning_tokens if details else None,
+        reasoning_chars=len(reasoning),
+        latency_ms=round(latency_ms, 1),
+        est_cost_usd=estimate_cost(model, prompt_tokens, completion_tokens),
+    )
+    logger.info(
+        json.dumps(
+            {"event": "llm_call", "finish_reason": choice.finish_reason, **usage.model_dump()}
+        )
+    )
+    if not text and choice.finish_reason == "length":
+        logger.warning(
+            json.dumps({"event": "llm_empty_truncated", "model": model, "max_tokens": max_tokens})
+        )
+
+    return ChatResult(text=text, finish_reason=choice.finish_reason, usage=usage)
