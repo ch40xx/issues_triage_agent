@@ -220,7 +220,8 @@ def test_duplicate_metrics_separate_retrieval_judge_and_false_alarms():
         return {
             "number": n,
             "original": original,
-            "candidates": cands,
+            # same shape as a real pair row: number, score, verdict per candidate
+            "dup_candidates": [{"number": c, "score": 0.9, "verdict": None} for c in cands],
             "duplicate_of": dup_of,
             "dup_status": status,
         }
@@ -242,3 +243,30 @@ def test_duplicate_metrics_separate_retrieval_judge_and_false_alarms():
     assert m["precision_on_pairs"] == 0.5 and m["wrong_original_on_pairs"] == 1
     assert m["false_duplicate_rate"] == 0.5 and m["false_proposals"] == [(20, 9)]
     assert m["precision_pooled"] == 1 / 3
+    assert m["proposal_rate_when_original_absent"] == 0.0  # #12: original never shown, no claim
+
+
+def test_duplicate_metrics_read_pre_rename_rows_and_count_absent_original_claims():
+    from triage_agent.evals.run_eval import duplicate_metrics
+
+    # old results files: "candidates", not "dup_candidates"
+    pairs = [
+        {
+            "number": 10,
+            "original": 1,
+            "candidates": [2],
+            "duplicate_of": 2,
+            "dup_status": "confirmed",
+        },
+        {
+            "number": 11,
+            "original": 1,
+            "candidates": [3],
+            "duplicate_of": None,
+            "dup_status": "rejected",
+        },
+    ]
+    m = duplicate_metrics(pairs, [])
+    assert m["retrieved_in_candidates"] == 0.0
+    assert m["proposal_rate_when_original_absent"] == 0.5
+    assert m["verdicts"] == {"none": 2}

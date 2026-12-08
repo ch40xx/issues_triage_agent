@@ -126,6 +126,7 @@ def main() -> None:
         },
         "duplicate_rows_by_source": {source: n for source, n in dup_rows},
         "duplicate_pairs_resolvable": sum(len(rows) for rows in pair_split.values()),
+        "duplicate_rows_unresolvable": store.unresolvable_duplicates(conn, args.repo),
         "search_corpus_issues": n_corpus,
         "duplicate_pairs": {
             "holdout_cutoff": cutoff,

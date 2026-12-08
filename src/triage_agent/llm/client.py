@@ -21,6 +21,9 @@ class Usage(BaseModel):
     # ollama doesn't report reasoning tokens separately, so also keep the reasoning text length
     reasoning_tokens: int | None
     reasoning_chars: int
+    # estimated from the text when the server sent reasoning but left it out of usage (ollama),
+    # so the run budget still sees what thinking spent; 0 when the server counted it
+    unreported_reasoning_tokens: int = 0
     latency_ms: float
     # None means "no price known", which is different from "free"
     est_cost_usd: float | None
@@ -35,6 +38,11 @@ class ChatResult(BaseModel):
 class EmbedResult(BaseModel):
     vectors: list[list[float]]
     usage: Usage
+
+
+# qwen's tokenizer runs ~4 chars per token on english; 3 overestimates, so a budget built on it
+# errs toward stopping early rather than late
+CHARS_PER_TOKEN_EST = 3
 
 
 def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float | None:
@@ -110,13 +118,18 @@ def chat(
     details = resp.usage.completion_tokens_details if resp.usage else None
     prompt_tokens = resp.usage.prompt_tokens if resp.usage else 0
     completion_tokens = resp.usage.completion_tokens if resp.usage else 0
+    reasoning_tokens = details.reasoning_tokens if details else None
+    unreported = (
+        -(-len(reasoning) // CHARS_PER_TOKEN_EST) if reasoning and reasoning_tokens is None else 0
+    )
 
     usage = Usage(
         model=model,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
-        reasoning_tokens=details.reasoning_tokens if details else None,
+        reasoning_tokens=reasoning_tokens,
         reasoning_chars=len(reasoning),
+        unreported_reasoning_tokens=unreported,
         latency_ms=round(latency_ms, 1),
         est_cost_usd=estimate_cost(model, prompt_tokens, completion_tokens),
     )

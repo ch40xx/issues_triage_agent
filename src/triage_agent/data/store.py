@@ -374,6 +374,25 @@ def duplicate_pairs(conn: sqlite3.Connection, repo: str) -> list[DupPair]:
     return [DupPair(*r) for r in rows]
 
 
+def unresolvable_duplicates(conn: sqlite3.Connection, repo: str) -> dict[str, int]:
+    """Duplicate marks duplicate_pairs drops, by first reason: counted so the drop isn't silent."""
+    rows = conn.execute(
+        """
+        SELECT CASE
+            WHEN dup.number IS NULL THEN 'duplicate_not_in_corpus'
+            WHEN orig.number IS NULL THEN 'original_not_in_corpus'
+            WHEN dup.state != 'closed' THEN 'duplicate_still_open'
+            WHEN orig.created_at >= dup.created_at THEN 'original_newer'
+        END AS reason, COUNT(*) FROM duplicates d
+        LEFT JOIN corpus dup ON dup.repo = d.repo AND dup.number = d.number
+        LEFT JOIN corpus orig ON orig.repo = d.repo AND orig.number = d.original
+        WHERE d.repo = ? GROUP BY reason
+        """,
+        (repo,),
+    )
+    return {reason: n for reason, n in rows if reason is not None}
+
+
 def upsert_corpus_issue(conn: sqlite3.Connection, issue: Issue) -> None:
     conn.execute(
         """

@@ -15,6 +15,7 @@ def make_response(
     finish_reason: str = "stop",
     prompt_tokens: int = 10,
     completion_tokens: int = 2,
+    reasoning_tokens: int | None = None,
 ) -> ChatCompletion:
     message = {"role": "assistant", "content": content}
     if reasoning is not None:
@@ -31,6 +32,13 @@ def make_response(
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "total_tokens": prompt_tokens + completion_tokens,
+                # openai reports reasoning inside completion_tokens and breaks it out here;
+                # ollama sends neither
+                **(
+                    {"completion_tokens_details": {"reasoning_tokens": reasoning_tokens}}
+                    if reasoning_tokens is not None
+                    else {}
+                ),
             },
         }
     )
@@ -154,3 +162,18 @@ def test_embed_orders_by_index_and_logs_usage(caplog):
     assert fake.calls[0]["input"] == ["a", "b"]
     logged = json.loads(caplog.records[-1].message)
     assert logged["event"] == "embed_call" and logged["n_inputs"] == 2
+
+
+def test_reasoning_the_server_left_out_of_usage_is_estimated():
+    # ollama: 2 completion tokens for the answer, the reasoning text uncounted
+    completions = FakeCompletions(make_response(reasoning="x" * 300))
+    result = chat(MSGS, thinking=True, client=fake_client(completions))
+    assert result.usage.completion_tokens == 2
+    assert result.usage.unreported_reasoning_tokens == 100
+
+
+def test_reasoning_the_server_counted_is_not_added_twice():
+    resp = make_response(reasoning="x" * 300, completion_tokens=80, reasoning_tokens=78)
+    result = chat(MSGS, thinking=True, client=fake_client(FakeCompletions(resp)))
+    assert result.usage.reasoning_tokens == 78
+    assert result.usage.unreported_reasoning_tokens == 0

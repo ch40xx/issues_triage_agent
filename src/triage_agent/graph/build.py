@@ -1,6 +1,6 @@
 """The triage graph:
 
-prepare → find_duplicates → [strong match: confirm_duplicate] → classify
+prepare → find_duplicates → [strong match: confirm_duplicate, once per candidate] → classify
         → [bug: check_version → check_missing_info] → finalize
 
 Deterministic nodes: prepare, find_duplicates, check_version, budget_exceeded, finalize, routing.
@@ -9,6 +9,7 @@ LLM nodes (one judgement each): confirm_duplicate, classify, check_missing_info.
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -22,13 +23,13 @@ from triage_agent.graph.prompts import (
     CLASSIFY_SYSTEM,
     CONFIRM_DUPLICATE_SYSTEM,
     MISSING_INFO_SYSTEM,
-    duplicate_message,
     issue_message,
+    pair_message,
 )
 from triage_agent.graph.state import (
     Classification,
-    DuplicateCheck,
     MissingInfoCheck,
+    PairJudgement,
     Route,
     TriageState,
 )
@@ -37,17 +38,27 @@ from triage_agent.text import clean_body
 from triage_agent.versions import find_pytest_version
 
 MAX_CLASSIFY_ATTEMPTS = 2  # first try + one retry on a parse failure
-# longest legal path is 8 steps (prepare, find_duplicates, confirm_duplicate, classify x2,
-# check_version, check_missing_info, finalize); the limit leaves headroom but still stops any
-# accidental loop fast
-RECURSION_LIMIT = 12
+DUP_K = 3  # candidates judged by the confirm step, one call each
+DUP_THRESHOLD = 0.0  # cosine of the best candidate needed to spend confirm calls (ADR 0009)
+# both sides of each confirm prompt get the length the embeddings saw (title+body1500): the new
+# issue now goes into DUP_K prompts instead of one, and 3000 chars x 3 pushed runs at the budget
+DUP_BODY_CHARS = 1500
+DUP_EXCERPT_CHARS = 1500
+CONFIRM_MAX_TOKENS = 160  # a one-line quote + verdict
+# thinking spends max_tokens on reasoning first; too small a cap returns "" (M0 learnings)
+CONFIRM_THINKING_MAX_TOKENS = 2048
+
+
+def recursion_limit_for(dup_k: int) -> int:
+    # longest legal path: prepare, find_duplicates, confirm_duplicate x dup_k, classify x2,
+    # check_version, check_missing_info, finalize. headroom, but any accidental loop stops fast
+    return 7 + dup_k + 4
+
+
+RECURSION_LIMIT = recursion_limit_for(DUP_K)
 # prompt + completion tokens over every model call in one run (ADR 0010). checked before each
 # llm call, so a run can overshoot by at most one call
 RUN_TOKEN_BUDGET = 10_000
-DUP_K = 3  # candidates shown to the confirm step
-DUP_THRESHOLD = 0.0  # cosine of the best candidate needed to spend a confirm call (ADR 0009)
-DUP_BODY_CHARS = 3000  # the new issue, in the confirm prompt
-DUP_EXCERPT_CHARS = 600  # each candidate, in the confirm prompt
 
 PREPARE, FIND_DUPS, CONFIRM_DUP, CLASSIFY, CHECK_VERSION, CHECK_MISSING = (
     "prepare",
@@ -58,6 +69,18 @@ PREPARE, FIND_DUPS, CONFIRM_DUP, CLASSIFY, CHECK_VERSION, CHECK_MISSING = (
     "check_missing_info",
 )
 BUDGET_STOP, FINALIZE = "budget_exceeded", "finalize"
+
+
+# what a reviewer scans per candidate; bodies stay out of results
+CANDIDATE_FIELDS = (
+    "number",
+    "title",
+    "score",
+    "verdict",
+    "shared_detail",
+    "detail_in_new",
+    "detail_in_candidate",
+)
 
 
 @dataclass(frozen=True)
@@ -81,7 +104,7 @@ def prompt_sha256() -> str:
     schemas = [
         Classification.model_json_schema(),
         MissingInfoCheck.model_json_schema(),
-        DuplicateCheck.model_json_schema(),
+        PairJudgement.model_json_schema(),
     ]
     payload = (
         CLASSIFY_SYSTEM
@@ -92,8 +115,39 @@ def prompt_sha256() -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+_QUOTE_CHARS = "`'\" "
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip(_QUOTE_CHARS).lower()
+
+
+def quoted_in(detail: str, text: str) -> bool:
+    """Is the model's shared detail really in this text? Case and whitespace don't count."""
+    detail = _norm(detail)
+    return bool(detail) and detail in _norm(text)
+
+
+def decide_duplicate(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """Candidates are in score order, so two "same" verdicts resolve to the closer match."""
+    if all(c.get("verdict") is None for c in candidates):
+        return {"dup_status": "invalid"}
+    same = [c for c in candidates if c.get("verdict") == "same"]
+    if not same:
+        return {"dup_status": "rejected"}
+    return {
+        "dup_status": "confirmed",
+        "duplicate_of": same[0]["number"],
+        "dup_reason": same[0]["shared_detail"] or None,
+    }
+
+
+def usage_tokens(u: dict[str, Any]) -> int:
+    return u["prompt_tokens"] + u["completion_tokens"] + u.get("unreported_reasoning_tokens", 0)
+
+
 def tokens_used(state: TriageState) -> int:
-    return sum(u["prompt_tokens"] + u["completion_tokens"] for u in state.get("usages", []))
+    return sum(usage_tokens(u) for u in state.get("usages", []))
 
 
 def build_graph(
@@ -102,6 +156,8 @@ def build_graph(
     retriever: Retriever | None = None,
     dup_threshold: float = DUP_THRESHOLD,
     token_budget: int = RUN_TOKEN_BUDGET,
+    dup_k: int = DUP_K,
+    confirm_thinking: bool = False,
 ):
     def guard(state: TriageState, llm_node: str) -> str:
         """Every edge into an llm node goes through here: over budget means stop, not call."""
@@ -117,14 +173,14 @@ def build_graph(
             state["title"],
             state["raw_body"],
             before=state["created_at"],
-            k=DUP_K,
+            k=dup_k,
             exclude=state.get("number"),
         )
         candidates = [
             {"number": c.number, "title": c.title, "body": c.body, "score": round(c.score, 4)}
             for c in res.candidates
         ]
-        update: dict[str, Any] = {"dup_candidates": candidates}
+        update: dict[str, Any] = {"dup_candidates": candidates, "dup_index": 0}
         if res.usage is not None:
             update["usages"] = [res.usage]
         if not candidates:
@@ -134,34 +190,52 @@ def build_graph(
         return update
 
     def confirm_duplicate(state: TriageState) -> dict:
-        candidates = state["dup_candidates"]
+        """Judge one candidate; the graph loops back here until every candidate is judged."""
+        i = state["dup_index"]
+        candidates = list(state["dup_candidates"])
+        c = candidates[i]
         messages = [
             {"role": "system", "content": CONFIRM_DUPLICATE_SYSTEM},
-            duplicate_message(
+            pair_message(
                 state["title"],
                 state["raw_body"],
-                candidates,
+                c,
                 body_chars=DUP_BODY_CHARS,
                 excerpt_chars=DUP_EXCERPT_CHARS,
             ),
         ]
-        pred, result = chat_structured(messages, DuplicateCheck, max_tokens=120, client=client)
-        update: dict[str, Any] = {"usages": [_usage_record(CONFIRM_DUP, result)]}
+        pred, result = chat_structured(
+            messages,
+            PairJudgement,
+            max_tokens=CONFIRM_THINKING_MAX_TOKENS if confirm_thinking else CONFIRM_MAX_TOKENS,
+            thinking=confirm_thinking,
+            client=client,
+        )
         if pred is None:
-            return update | {"dup_status": "invalid"}
-        if pred.duplicate_of is None:
-            return update | {"dup_status": "rejected", "dup_reason": pred.reason}
-        if pred.duplicate_of not in {c["number"] for c in candidates}:
-            # a number the model wasn't shown is a hallucination, never a proposal
-            return update | {"dup_status": "invalid", "dup_reason": pred.reason}
-        return update | {
-            "dup_status": "confirmed",
-            "duplicate_of": pred.duplicate_of,
-            "dup_reason": pred.reason,
+            # an unparseable judgement on one candidate leaves the others standing
+            candidates[i] = c | {"verdict": None}
+        else:
+            shown_new = f"{state['title']}\n{clean_body(state['raw_body'], DUP_BODY_CHARS)}"
+            shown_old = f"{c['title']}\n{clean_body(c['body'], DUP_EXCERPT_CHARS)}"
+            candidates[i] = c | {
+                "verdict": pred.verdict,
+                "shared_detail": pred.shared_detail,
+                # recorded, not yet enforced: dev decides whether "same" needs a checked quote
+                "detail_in_new": quoted_in(pred.shared_detail, shown_new),
+                "detail_in_candidate": quoted_in(pred.shared_detail, shown_old),
+            }
+        update: dict[str, Any] = {
+            "usages": [_usage_record(CONFIRM_DUP, result)],
+            "dup_candidates": candidates,
+            "dup_index": i + 1,
         }
+        if i + 1 == len(candidates):
+            update |= decide_duplicate(candidates)
+        return update
 
     def budget_exceeded(state: TriageState) -> dict:
         update: dict[str, Any] = {"budget_exceeded": True}
+        # also a stop part-way through the candidates: a partial look is not a "rejected"
         if "dup_status" not in state:
             update["dup_status"] = "skipped_budget"
         return update
@@ -229,7 +303,8 @@ def build_graph(
         return guard(state, CLASSIFY if "dup_status" in state else CONFIRM_DUP)
 
     def after_confirm(state: TriageState) -> str:
-        return guard(state, CLASSIFY)
+        more = state["dup_index"] < len(state["dup_candidates"])
+        return guard(state, CONFIRM_DUP if more else CLASSIFY)
 
     def after_classify(state: TriageState) -> str:
         if state["classify_failed"]:
@@ -255,7 +330,7 @@ def build_graph(
     g.add_edge(START, PREPARE)
     g.add_edge(PREPARE, FIND_DUPS)
     g.add_conditional_edges(FIND_DUPS, after_find, [CONFIRM_DUP, CLASSIFY, BUDGET_STOP])
-    g.add_conditional_edges(CONFIRM_DUP, after_confirm, [CLASSIFY, BUDGET_STOP])
+    g.add_conditional_edges(CONFIRM_DUP, after_confirm, [CONFIRM_DUP, CLASSIFY, BUDGET_STOP])
     g.add_conditional_edges(
         CLASSIFY, after_classify, [CLASSIFY, CHECK_VERSION, FINALIZE, BUDGET_STOP]
     )
@@ -298,8 +373,7 @@ def triage(
         duplicate_of=final.get("duplicate_of"),
         dup_reason=final.get("dup_reason"),
         dup_status=final.get("dup_status", "disabled"),
-        # bodies stay out of the result: number, title and score are what a reviewer scans
         dup_candidates=[
-            {k: c[k] for k in ("number", "title", "score")} for c in final.get("dup_candidates", [])
+            {k: c.get(k) for k in CANDIDATE_FIELDS} for c in final.get("dup_candidates", [])
         ],
     )

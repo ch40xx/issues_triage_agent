@@ -52,6 +52,11 @@
   "timeline": 24
  },
  "duplicate_pairs_resolvable": 173,
+ "duplicate_rows_unresolvable": {
+  "duplicate_still_open": 9,
+  "original_newer": 30,
+  "original_not_in_corpus": 5
+ },
  "search_corpus_issues": 6476,
  "duplicate_pairs": {
   "holdout_cutoff": "2024-06-28T05:36:30Z",

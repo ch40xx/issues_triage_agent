@@ -52,7 +52,8 @@ class Prediction:
     route_reason: str = ""
     duplicate_of: int | None = None
     dup_status: str = "disabled"
-    dup_candidates: list[int] = field(default_factory=list)
+    dup_candidates: list[dict[str, Any]] = field(default_factory=list)
+    dup_reason: str | None = None
 
 
 PredictFn = Callable[[IssueIn], Prediction]
@@ -67,11 +68,23 @@ def baseline_predict(issue: IssueIn) -> Prediction:
 
 
 def make_agent_predict(
-    conn: sqlite3.Connection, repo: str, *, dup_threshold: float = agent.DUP_THRESHOLD
+    conn: sqlite3.Connection,
+    repo: str,
+    *,
+    dup_threshold: float = agent.DUP_THRESHOLD,
+    dup_k: int = agent.DUP_K,
+    token_budget: int = agent.RUN_TOKEN_BUDGET,
+    confirm_thinking: bool = False,
 ) -> PredictFn:
     retriever = EmbeddingRetriever(conn, repo, DEFAULT_RECIPE, get_settings().embed_model)
     # compile once, reuse for every issue
-    graph = agent.build_graph(retriever=retriever, dup_threshold=dup_threshold)
+    graph = agent.build_graph(
+        retriever=retriever,
+        dup_threshold=dup_threshold,
+        token_budget=token_budget,
+        dup_k=dup_k,
+        confirm_thinking=confirm_thinking,
+    )
 
     def predict(issue: IssueIn) -> Prediction:
         r = agent.triage(
@@ -80,6 +93,7 @@ def make_agent_predict(
             created_at=issue.created_at,
             number=issue.number,
             graph=graph,
+            recursion_limit=agent.recursion_limit_for(dup_k),
         )
         return Prediction(
             r.label,
@@ -89,7 +103,9 @@ def make_agent_predict(
             r.route_reason,
             r.duplicate_of,
             r.dup_status,
-            [c["number"] for c in r.dup_candidates],
+            # no titles in the file: numbers, scores and judgements are enough for failure analysis
+            [{k: v for k, v in c.items() if k != "title"} for c in r.dup_candidates],
+            r.dup_reason,
         )
 
     return predict
@@ -192,6 +208,8 @@ def evaluate(
                 "route_reason": pred.route_reason,
                 "duplicate_of": pred.duplicate_of,
                 "dup_status": pred.dup_status,
+                "dup_reason": pred.dup_reason,
+                "dup_candidates": pred.dup_candidates,
                 "llm_calls": len(pred.usages),
                 "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
                 "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),
@@ -269,7 +287,7 @@ def evaluate(
 
 def run_token_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Per-run totals, which is what the run budget caps (ADR 0010)."""
-    per_run = [r["prompt_tokens"] + r["completion_tokens"] for r in rows]
+    per_run = [sum(agent.usage_tokens(u) for u in r["usages"]) for r in rows]
     return {
         "run_tokens_p50": metrics.percentile(per_run, 50),
         "run_tokens_p95": metrics.percentile(per_run, 95),
@@ -278,26 +296,47 @@ def run_token_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def row_candidates(row: dict) -> list[dict]:
+    # results files from before the rename store bare numbers under "candidates", no scores
+    cands = row.get("dup_candidates", row.get("candidates", []))
+    return [c if isinstance(c, dict) else {"number": c} for c in cands]
+
+
+def _rate(part: list, whole: list) -> float | None:
+    return len(part) / len(whole) if whole else None
+
+
 def duplicate_metrics(pair_rows: list[dict], negative_rows: list[dict]) -> dict[str, Any]:
     """Pairs have one right original; negatives are issues nobody marked as a duplicate."""
-    n = len(pair_rows)
-    retrieved = [r for r in pair_rows if r["original"] in r["candidates"]]
+    shown = {r["number"]: {c["number"] for c in row_candidates(r)} for r in pair_rows}
+    retrieved = [r for r in pair_rows if r["original"] in shown[r["number"]]]
+    absent = [r for r in pair_rows if r["original"] not in shown[r["number"]]]
     proposed = [r for r in pair_rows if r["duplicate_of"] is not None]
     correct = [r for r in proposed if r["duplicate_of"] == r["original"]]
     false_props = [r for r in negative_rows if r["duplicate_of"] is not None]
     all_props = len(proposed) + len(false_props)
+    verdicts = Counter(
+        c.get("verdict") or "none" for r in pair_rows + negative_rows for c in row_candidates(r)
+    )
     return {
-        "n_pairs": n,
+        "n_pairs": len(pair_rows),
         "n_negatives": len(negative_rows),
-        "retrieved_in_candidates": len(retrieved) / n if n else None,
-        "recall": len(correct) / n if n else None,
+        # the ceiling on recall: the judge can only accept an original that retrieval showed it
+        "retrieved_in_candidates": _rate(retrieved, pair_rows),
+        "recall": _rate(correct, pair_rows),
         # the judge on its own: of the pairs where the answer was on screen, how many it took
-        "confirm_recall_when_retrieved": len(correct) / len(retrieved) if retrieved else None,
+        "confirm_recall_when_retrieved": _rate(correct, retrieved),
+        # any proposal here is wrong by construction, so unlike false_duplicate_rate it can't be
+        # inflated by duplicates nobody marked: the cleanest measure of the judge over-claiming
+        "proposal_rate_when_original_absent": _rate(
+            [r for r in absent if r["duplicate_of"] is not None], absent
+        ),
         "wrong_original_on_pairs": len(proposed) - len(correct),
-        "precision_on_pairs": len(correct) / len(proposed) if proposed else None,
-        "false_duplicate_rate": len(false_props) / len(negative_rows) if negative_rows else None,
+        "precision_on_pairs": _rate(correct, proposed),
+        "false_duplicate_rate": _rate(false_props, negative_rows),
         # mixes two populations with a made-up base rate, so read it with the rates above
         "precision_pooled": len(correct) / all_props if all_props else None,
+        "verdicts": dict(verdicts),
         "status_pairs": dict(Counter(r["dup_status"] for r in pair_rows)),
         "status_negatives": dict(Counter(r["dup_status"] for r in negative_rows)),
         "false_proposals": [(r["number"], r["duplicate_of"]) for r in false_props],
@@ -325,7 +364,8 @@ def evaluate_duplicates(
                 "source": p["source"],
                 "duplicate_of": pred.duplicate_of,
                 "dup_status": pred.dup_status,
-                "candidates": pred.dup_candidates,
+                "dup_reason": pred.dup_reason,
+                "dup_candidates": pred.dup_candidates,
                 "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
                 "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),
                 "route_reason": None,
@@ -355,6 +395,10 @@ def main() -> None:
         default=agent.DUP_THRESHOLD,
         help="best-candidate score needed for a confirm call; inf = never confirm (M2-equivalent)",
     )
+    # experiment knobs, recorded in meta; the defaults are the agent's own settings
+    parser.add_argument("--dup-k", type=int, default=agent.DUP_K)
+    parser.add_argument("--token-budget", type=int, default=agent.RUN_TOKEN_BUDGET)
+    parser.add_argument("--confirm-thinking", action="store_true")
     parser.add_argument("--skip-dups", action="store_true", help="label set only")
     parser.add_argument(
         "--allow-unlabeled",
@@ -379,7 +423,14 @@ def main() -> None:
     started = datetime.now(UTC)
     t0 = time.perf_counter()
     if args.system == "agent":
-        predict = make_agent_predict(conn, args.repo, dup_threshold=args.dup_threshold)
+        predict = make_agent_predict(
+            conn,
+            args.repo,
+            dup_threshold=args.dup_threshold,
+            dup_k=args.dup_k,
+            token_budget=args.token_budget,
+            confirm_thinking=args.confirm_thinking,
+        )
     else:
         predict = baseline_predict
     result = evaluate(conn, args.repo, examples, lm.classes, predict)
@@ -400,15 +451,18 @@ def main() -> None:
             "model": settings.llm_model,
             "model_digest": model_digest(settings.llm_model),
             "temperature": 0.0,
-            "thinking": False,
+            # per llm node; only confirm_duplicate can turn it on, and only as an experiment
+            "thinking": {"confirm_duplicate": args.confirm_thinking}
+            if args.system == "agent"
+            else False,
             **(
                 {
                     "embed_model": settings.embed_model,
                     "embed_model_digest": model_digest(settings.embed_model),
                     "embed_recipe": DEFAULT_RECIPE,
-                    "dup_k": agent.DUP_K,
+                    "dup_k": args.dup_k,
                     "dup_threshold": args.dup_threshold,
-                    "run_token_budget": agent.RUN_TOKEN_BUDGET,
+                    "run_token_budget": args.token_budget,
                 }
                 if args.system == "agent"
                 else {}

@@ -12,8 +12,8 @@ DupStatus = Literal[
     "no_candidates",  # nothing earlier to compare with
     "below_threshold",  # best match too weak to spend an llm call on
     "confirmed",
-    "rejected",  # llm saw the candidates and said none is a duplicate
-    "invalid",  # unparseable, or named a number that wasn't a candidate
+    "rejected",  # llm judged the candidates and said none is a duplicate
+    "invalid",  # no candidate got a parseable judgement
     "skipped_budget",
 ]
 
@@ -30,13 +30,24 @@ class MissingInfoCheck(BaseModel):
     has_observed_behaviour: bool
 
 
-class DuplicateCheck(BaseModel):
-    # reason first: the model commits to an argument before the answer, and the maintainer
-    # needs the one-liner anyway
-    reason: str = Field(description="one short sentence")
-    duplicate_of: int | None = Field(
-        description="number of the candidate this issue duplicates, or null if none does"
+Verdict = Literal["same", "related", "different"]
+
+
+class PairJudgement(BaseModel):
+    """One new issue against one candidate.
+
+    one call per candidate (ADR 0009, iteration 3): shown three at once, the 9b model said
+    "duplicate" on 54% of dev pairs whose original wasn't even among them; a single pair
+    can't be "the best of three".
+    """
+
+    # evidence first: the model has to name something concrete before it can say "same", and
+    # code checks the quote really occurs in both texts
+    shared_detail: str = Field(
+        description="the most specific thing both issues share, copied from the new issue, or empty"
     )
+    # a "related" bucket: with only duplicate-or-null, the 9b model called near-misses duplicates
+    verdict: Verdict
 
 
 class TriageState(TypedDict, total=False):
@@ -49,6 +60,7 @@ class TriageState(TypedDict, total=False):
     body: str
     # find_duplicates (code) + confirm_duplicate (llm)
     dup_candidates: list[dict[str, Any]]
+    dup_index: int  # next candidate for confirm_duplicate to judge
     duplicate_of: int | None
     dup_reason: str | None
     dup_status: DupStatus
