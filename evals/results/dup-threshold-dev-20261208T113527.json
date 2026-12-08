@@ -1,0 +1,156 @@
+{
+ "kind": "dup-threshold",
+ "source_results": "evals/results/agent-dev-20261208T111638.json",
+ "split": "dev",
+ "embed_recipe": "title+body1500",
+ "git": {
+  "commit": "590c57efece60ff9fe9ebee65c6582c1b23d097a",
+  "dirty": true,
+  "dirty_files": [
+   "tests/test_metrics.py",
+   "docs/adr/0009-duplicate-search.md",
+   "docs/adr/0010-run-token-budget.md",
+   "evals/results/agent-dev-20261208T111638.json",
+   "evals/results/agent-dev-20261208T113123.json",
+   "src/triage_agent/evals/dup_threshold.py"
+  ]
+ },
+ "sweep": [
+  {
+   "threshold": 0.5,
+   "confirm_call_rate": 1.0,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4725274725274725,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25595238095238093
+  },
+  {
+   "threshold": 0.525,
+   "confirm_call_rate": 1.0,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4725274725274725,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25595238095238093
+  },
+  {
+   "threshold": 0.55,
+   "confirm_call_rate": 1.0,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4725274725274725,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25595238095238093
+  },
+  {
+   "threshold": 0.575,
+   "confirm_call_rate": 1.0,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4725274725274725,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25595238095238093
+  },
+  {
+   "threshold": 0.6,
+   "confirm_call_rate": 1.0,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4725274725274725,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25595238095238093
+  },
+  {
+   "threshold": 0.625,
+   "confirm_call_rate": 1.0,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4725274725274725,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25595238095238093
+  },
+  {
+   "threshold": 0.65,
+   "confirm_call_rate": 1.0,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4725274725274725,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25595238095238093
+  },
+  {
+   "threshold": 0.675,
+   "confirm_call_rate": 1.0,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4725274725274725,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25595238095238093
+  },
+  {
+   "threshold": 0.7,
+   "confirm_call_rate": 0.9965870307167235,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4725274725274725,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25595238095238093
+  },
+  {
+   "threshold": 0.725,
+   "confirm_call_rate": 0.9897610921501706,
+   "recall": 0.31851851851851853,
+   "precision_on_pairs": 0.4777777777777778,
+   "false_duplicate_rate": 0.4873417721518987,
+   "precision_pooled": 0.25748502994011974
+  },
+  {
+   "threshold": 0.75,
+   "confirm_call_rate": 0.9419795221843004,
+   "recall": 0.3111111111111111,
+   "precision_on_pairs": 0.4827586206896552,
+   "false_duplicate_rate": 0.4620253164556962,
+   "precision_pooled": 0.2625
+  },
+  {
+   "threshold": 0.775,
+   "confirm_call_rate": 0.8464163822525598,
+   "recall": 0.28888888888888886,
+   "precision_on_pairs": 0.48148148148148145,
+   "false_duplicate_rate": 0.4430379746835443,
+   "precision_pooled": 0.2582781456953642
+  },
+  {
+   "threshold": 0.8,
+   "confirm_call_rate": 0.6552901023890785,
+   "recall": 0.23703703703703705,
+   "precision_on_pairs": 0.5,
+   "false_duplicate_rate": 0.3924050632911392,
+   "precision_pooled": 0.25396825396825395
+  },
+  {
+   "threshold": 0.825,
+   "confirm_call_rate": 0.47440273037542663,
+   "recall": 0.17037037037037037,
+   "precision_on_pairs": 0.5,
+   "false_duplicate_rate": 0.3227848101265823,
+   "precision_pooled": 0.23711340206185566
+  },
+  {
+   "threshold": 0.85,
+   "confirm_call_rate": 0.26621160409556316,
+   "recall": 0.1259259259259259,
+   "precision_on_pairs": 0.6071428571428571,
+   "false_duplicate_rate": 0.189873417721519,
+   "precision_pooled": 0.29310344827586204
+  },
+  {
+   "threshold": 0.875,
+   "confirm_call_rate": 0.11604095563139932,
+   "recall": 0.08888888888888889,
+   "precision_on_pairs": 0.8,
+   "false_duplicate_rate": 0.08860759493670886,
+   "precision_pooled": 0.41379310344827586
+  },
+  {
+   "threshold": 0.9,
+   "confirm_call_rate": 0.034129692832764506,
+   "recall": 0.022222222222222223,
+   "precision_on_pairs": 0.75,
+   "false_duplicate_rate": 0.02531645569620253,
+   "precision_pooled": 0.375
+  }
+ ]
+}

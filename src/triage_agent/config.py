@@ -6,25 +6,41 @@ from dataclasses import dataclass
 PRICES_PER_1M: dict[str, tuple[float, float]] = {
     "qwen3.5:9b": (0.0, 0.0),
     "gpt-oss:20b": (0.0, 0.0),
+    "nomic-embed-text": (0.0, 0.0),
 }
+
+
+# where model answers come from (ADR 0011). "local": the openai-compatible server at
+# LLM_BASE_URL (ollama by default; a hosted api is the same path with another url, key and
+# model). "subagent": eval-only, answers that Claude Code subagents wrote into the answer store
+BACKENDS = ("local", "subagent")
 
 
 @dataclass(frozen=True)
 class Settings:
+    llm_backend: str
+    llm_answers_db: str
     llm_base_url: str
     llm_api_key: str
     llm_model: str
     llm_timeout_s: float
     llm_max_retries: int
+    embed_model: str
 
 
 def get_settings() -> Settings:
     # read env on every call so tests can monkeypatch without reload tricks
+    backend = os.getenv("LLM_BACKEND", "local")
+    if backend not in BACKENDS:
+        raise ValueError(f"LLM_BACKEND={backend!r}; expected one of {BACKENDS}")
     return Settings(
+        llm_backend=backend,
+        llm_answers_db=os.getenv("LLM_ANSWERS_DB", "data/llm_answers.sqlite"),
         llm_base_url=os.getenv("LLM_BASE_URL", "http://localhost:11434/v1"),
         # ollama ignores the key, but the openai client refuses to start without one
         llm_api_key=os.getenv("LLM_API_KEY", "ollama"),
         llm_model=os.getenv("LLM_MODEL", "qwen3.5:9b"),
         llm_timeout_s=float(os.getenv("LLM_TIMEOUT_S", "120")),
         llm_max_retries=int(os.getenv("LLM_MAX_RETRIES", "2")),
+        embed_model=os.getenv("EMBED_MODEL", "nomic-embed-text"),
     )

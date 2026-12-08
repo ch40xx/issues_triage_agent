@@ -1,9 +1,10 @@
-"""Read-only GitHub client. GET for REST, one GraphQL query (POST, but read-only). Never writes."""
+"""Read-only GitHub client. GET for REST, GraphQL queries (POST, but read-only). Never writes."""
 
 import os
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -12,6 +13,9 @@ API = "https://api.github.com"
 _NEXT_LINK = re.compile(r'<([^>]+)>;\s*rel="next"')
 # maintainers sometimes close as duplicate without the native link, only a comment
 _DUP_COMMENT = re.compile(r"(?i)\bdup(?:e|licate)?(?:\s+of)?\s*:?\s+#(\d+)")
+# "this is not a duplicate of #12" must not become a pair
+_NEGATED = re.compile(r"(?i)\b(?:not|no|isn't|aren't|wasn't)\b[^.#\n]{0,25}$")
+MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 _MAX_ATTEMPTS = 5
 
 
@@ -37,11 +41,42 @@ def rate_limit_wait(resp: httpx.Response, now: float) -> float | None:
     return None
 
 
+@dataclass(frozen=True)
+class DuplicateMark:
+    duplicate: int
+    canonical: int
+    created_at: str
+    marked: bool  # False for an "unmarked as duplicate" event
+
+
+def resolve_marks(marks: Iterable[DuplicateMark]) -> dict[int, int]:
+    """duplicate -> original after replaying mark/unmark events in time order."""
+    current: dict[int, int] = {}
+    for m in sorted(set(marks), key=lambda m: (m.created_at, m.marked)):
+        if m.marked:
+            current[m.duplicate] = m.canonical  # a later mark re-points the duplicate
+        elif current.get(m.duplicate) == m.canonical:
+            del current[m.duplicate]
+    return current
+
+
 def duplicate_from_comments(comment_bodies: list[str]) -> int | None:
     for body in comment_bodies:
         match = _DUP_COMMENT.search(body or "")
         if match:
             return int(match.group(1))
+    return None
+
+
+def duplicate_from_maintainer_comments(comments: list[dict[str, Any]]) -> int | None:
+    """First non-negated "duplicate of #N" by a maintainer; reporters' guesses don't count."""
+    for c in comments:
+        if c.get("author_association") not in MAINTAINER_ASSOCIATIONS:
+            continue
+        body = c.get("body") or ""
+        for match in _DUP_COMMENT.finditer(body):
+            if not _NEGATED.search(body[: match.start()]):
+                return int(match.group(1))
     return None
 
 
@@ -99,6 +134,19 @@ class GitHub:
             if "pull_request" not in item:
                 yield item
 
+    def search_issues(self, query: str) -> Iterator[dict[str, Any]]:
+        """Search API results (capped by GitHub at 1,000 per query)."""
+        next_url: str | None = "/search/issues"
+        params: dict[str, Any] | None = {"q": query, "per_page": 100}
+        while next_url:
+            resp = self._request("GET", next_url, params=params)
+            yield from resp.json()["items"]
+            next_url = next_link(resp.headers.get("link"))
+            params = None
+
+    def comments(self, repo: str, number: int) -> list[dict[str, Any]]:
+        return list(self._paginate(f"/repos/{repo}/issues/{number}/comments", {"per_page": 100}))
+
     def timeline(self, repo: str, number: int) -> list[dict[str, Any]]:
         return list(self._paginate(f"/repos/{repo}/issues/{number}/timeline", {"per_page": 100}))
 
@@ -113,3 +161,46 @@ class GitHub:
         issue = ((resp.json().get("data") or {}).get("repository") or {}).get("issue") or {}
         dup = issue.get("duplicateOf")
         return dup["number"] if dup else None
+
+    def duplicate_marks(
+        self, repo: str, numbers: list[int], *, batch: int = 50
+    ) -> Iterator[DuplicateMark]:
+        """Mark/unmark-as-duplicate events on these issues' timelines, many issues per query.
+
+        GitHub puts the event on the original's timeline, so scanning every issue finds every pair.
+        """
+        owner, name = repo.split("/")
+        fields = "createdAt canonical{...on Issue{number}} duplicate{...on Issue{number}}"
+        types = "MARKED_AS_DUPLICATE_EVENT,UNMARKED_AS_DUPLICATE_EVENT"
+        for start in range(0, len(numbers), batch):
+            # one alias per issue: i123:issue(number:123){...}
+            aliases = " ".join(
+                f"i{n}:issue(number:{n}){{timelineItems(itemTypes:[{types}],first:100)"
+                f"{{nodes{{__typename ...on MarkedAsDuplicateEvent{{{fields}}} "
+                f"...on UnmarkedAsDuplicateEvent{{{fields}}}}}}}}}"
+                for n in numbers[start : start + batch]
+            )
+            query = (
+                "query($owner:String!,$name:String!)"
+                f"{{repository(owner:$owner,name:$name){{{aliases}}}}}"
+            )
+            variables = {"owner": owner, "name": name}
+            body = self._request(
+                "POST", "/graphql", json={"query": query, "variables": variables}
+            ).json()
+            repo_data = (body.get("data") or {}).get("repository")
+            if repo_data is None:
+                raise RuntimeError(f"graphql error: {body.get('errors')}")
+            # an issue that was transferred or deleted comes back null with a partial error
+            for issue in filter(None, repo_data.values()):
+                for node in issue["timelineItems"]["nodes"]:
+                    dup = (node.get("duplicate") or {}).get("number")
+                    canonical = (node.get("canonical") or {}).get("number")
+                    # a pull request on either side has no Issue number: not an issue pair
+                    if dup and canonical:
+                        yield DuplicateMark(
+                            dup,
+                            canonical,
+                            node["createdAt"],
+                            node["__typename"] == "MarkedAsDuplicateEvent",
+                        )

@@ -77,3 +77,13 @@ def percentile(values: Sequence[float], q: float) -> float:
     ordered = sorted(values)
     idx = max(0, min(len(ordered) - 1, round(q / 100 * len(ordered)) - 1))
     return ordered[idx]
+
+
+def rank_metrics(
+    ranks: Sequence[int | None], ks: Sequence[int] = (1, 3, 5, 10)
+) -> dict[str, float]:
+    """Ranks are 1-based positions of the one right answer; None = not retrieved at all."""
+    n = len(ranks)
+    out = {f"hit@{k}": sum(r is not None and r <= k for r in ranks) / n for k in ks}
+    out["mrr"] = sum(1 / r for r in ranks if r is not None) / n
+    return out

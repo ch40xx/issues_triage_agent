@@ -1,0 +1,234 @@
+{
+ "kind": "dup-threshold",
+ "source_results": "evals/results/agent-dev-20261208T142339.json",
+ "source_git": {
+  "commit": "849c93efbb72731de3ea34c5abd422d11b69aae9",
+  "dirty": true,
+  "dirty_files": [
+   "evals/results/dataset-pytest-dev__pytest.json",
+   "src/triage_agent/data/split.py",
+   "src/triage_agent/data/store.py",
+   "src/triage_agent/evals/dup_threshold.py",
+   "src/triage_agent/evals/run_eval.py",
+   "src/triage_agent/graph/build.py",
+   "src/triage_agent/graph/prompts.py",
+   "src/triage_agent/graph/state.py",
+   "tests/test_baseline.py",
+   "tests/test_graph.py",
+   "tests/test_metrics.py",
+   "docs/adr/0009-duplicate-search.md",
+   "docs/adr/0010-run-token-budget.md",
+   "docs/learnings/m3-duplicates-budget.md",
+   "egm_lite_alternatives.md",
+   "egm_lite_checklist.md",
+   "evals/results/agent-dev-20261208T140203.json",
+   "evals/results/dup-threshold-dev-20261208T142155.json"
+  ]
+ },
+ "source_prompt_sha256": "a1534ef971f0a5b24a7ff95a5adef7a5a4db28730a57283d0be6c1810fdb42bb",
+ "split": "dev",
+ "embed_recipe": "title+body1500",
+ "git": {
+  "commit": "5258e741de3fca9184e9514966030bfca5e4a801",
+  "dirty": true,
+  "dirty_files": [
+   ".gitignore",
+   "Makefile",
+   "src/triage_agent/config.py",
+   "src/triage_agent/evals/run_eval.py",
+   "src/triage_agent/graph/build.py",
+   "src/triage_agent/llm/client.py",
+   "tests/test_baseline.py",
+   "tests/test_graph.py",
+   "docs/adr/0009-duplicate-search.md",
+   "docs/adr/0010-run-token-budget.md",
+   "docs/learnings/m3-duplicates-budget.md",
+   "egm_lite_alternatives.md",
+   "egm_lite_checklist.md",
+   "src/triage_agent/llm/answers.py",
+   "tests/test_answers.py"
+  ]
+ },
+ "sweep": [
+  {
+   "threshold": 0.75,
+   "confirm_call_rate": 0.9419795221843004,
+   "recall": 0.31851851851851853,
+   "confirm_recall_when_retrieved": 0.7818181818181819,
+   "proposal_rate_when_original_absent": 0.225,
+   "precision_on_pairs": 0.6615384615384615,
+   "false_duplicate_rate": 0.14556962025316456,
+   "precision_pooled": 0.48863636363636365
+  },
+  {
+   "threshold": 0.76,
+   "confirm_call_rate": 0.9044368600682594,
+   "recall": 0.3111111111111111,
+   "confirm_recall_when_retrieved": 0.7636363636363637,
+   "proposal_rate_when_original_absent": 0.225,
+   "precision_on_pairs": 0.65625,
+   "false_duplicate_rate": 0.13924050632911392,
+   "precision_pooled": 0.4883720930232558
+  },
+  {
+   "threshold": 0.77,
+   "confirm_call_rate": 0.863481228668942,
+   "recall": 0.3037037037037037,
+   "confirm_recall_when_retrieved": 0.7454545454545455,
+   "proposal_rate_when_original_absent": 0.2125,
+   "precision_on_pairs": 0.6721311475409836,
+   "false_duplicate_rate": 0.13924050632911392,
+   "precision_pooled": 0.4939759036144578
+  },
+  {
+   "threshold": 0.78,
+   "confirm_call_rate": 0.8327645051194539,
+   "recall": 0.2814814814814815,
+   "confirm_recall_when_retrieved": 0.6909090909090909,
+   "proposal_rate_when_original_absent": 0.2,
+   "precision_on_pairs": 0.6666666666666666,
+   "false_duplicate_rate": 0.13924050632911392,
+   "precision_pooled": 0.4810126582278481
+  },
+  {
+   "threshold": 0.79,
+   "confirm_call_rate": 0.7474402730375427,
+   "recall": 0.2740740740740741,
+   "confirm_recall_when_retrieved": 0.6727272727272727,
+   "proposal_rate_when_original_absent": 0.1875,
+   "precision_on_pairs": 0.6851851851851852,
+   "false_duplicate_rate": 0.13291139240506328,
+   "precision_pooled": 0.49333333333333335
+  },
+  {
+   "threshold": 0.8,
+   "confirm_call_rate": 0.6552901023890785,
+   "recall": 0.25925925925925924,
+   "confirm_recall_when_retrieved": 0.6363636363636364,
+   "proposal_rate_when_original_absent": 0.175,
+   "precision_on_pairs": 0.6862745098039216,
+   "false_duplicate_rate": 0.12658227848101267,
+   "precision_pooled": 0.49295774647887325
+  },
+  {
+   "threshold": 0.81,
+   "confirm_call_rate": 0.5836177474402731,
+   "recall": 0.23703703703703705,
+   "confirm_recall_when_retrieved": 0.5818181818181818,
+   "proposal_rate_when_original_absent": 0.15,
+   "precision_on_pairs": 0.6956521739130435,
+   "false_duplicate_rate": 0.12658227848101267,
+   "precision_pooled": 0.48484848484848486
+  },
+  {
+   "threshold": 0.82,
+   "confirm_call_rate": 0.49829351535836175,
+   "recall": 0.2,
+   "confirm_recall_when_retrieved": 0.4909090909090909,
+   "proposal_rate_when_original_absent": 0.125,
+   "precision_on_pairs": 0.6923076923076923,
+   "false_duplicate_rate": 0.12025316455696203,
+   "precision_pooled": 0.46551724137931033
+  },
+  {
+   "threshold": 0.83,
+   "confirm_call_rate": 0.4300341296928328,
+   "recall": 0.18518518518518517,
+   "confirm_recall_when_retrieved": 0.45454545454545453,
+   "proposal_rate_when_original_absent": 0.125,
+   "precision_on_pairs": 0.6944444444444444,
+   "false_duplicate_rate": 0.10759493670886076,
+   "precision_pooled": 0.4716981132075472
+  },
+  {
+   "threshold": 0.84,
+   "confirm_call_rate": 0.3412969283276451,
+   "recall": 0.17037037037037037,
+   "confirm_recall_when_retrieved": 0.41818181818181815,
+   "proposal_rate_when_original_absent": 0.1125,
+   "precision_on_pairs": 0.696969696969697,
+   "false_duplicate_rate": 0.10759493670886076,
+   "precision_pooled": 0.46
+  },
+  {
+   "threshold": 0.85,
+   "confirm_call_rate": 0.26621160409556316,
+   "recall": 0.14074074074074075,
+   "confirm_recall_when_retrieved": 0.34545454545454546,
+   "proposal_rate_when_original_absent": 0.0875,
+   "precision_on_pairs": 0.7037037037037037,
+   "false_duplicate_rate": 0.10126582278481013,
+   "precision_pooled": 0.4418604651162791
+  },
+  {
+   "threshold": 0.86,
+   "confirm_call_rate": 0.2150170648464164,
+   "recall": 0.13333333333333333,
+   "confirm_recall_when_retrieved": 0.32727272727272727,
+   "proposal_rate_when_original_absent": 0.075,
+   "precision_on_pairs": 0.75,
+   "false_duplicate_rate": 0.0759493670886076,
+   "precision_pooled": 0.5
+  },
+  {
+   "threshold": 0.87,
+   "confirm_call_rate": 0.13993174061433447,
+   "recall": 0.11851851851851852,
+   "confirm_recall_when_retrieved": 0.2909090909090909,
+   "proposal_rate_when_original_absent": 0.0375,
+   "precision_on_pairs": 0.8421052631578947,
+   "false_duplicate_rate": 0.05063291139240506,
+   "precision_pooled": 0.5925925925925926
+  },
+  {
+   "threshold": 0.88,
+   "confirm_call_rate": 0.09215017064846416,
+   "recall": 0.08148148148148149,
+   "confirm_recall_when_retrieved": 0.2,
+   "proposal_rate_when_original_absent": 0.025,
+   "precision_on_pairs": 0.8461538461538461,
+   "false_duplicate_rate": 0.04430379746835443,
+   "precision_pooled": 0.55
+  },
+  {
+   "threshold": 0.89,
+   "confirm_call_rate": 0.06143344709897611,
+   "recall": 0.05925925925925926,
+   "confirm_recall_when_retrieved": 0.14545454545454545,
+   "proposal_rate_when_original_absent": 0.0125,
+   "precision_on_pairs": 0.8888888888888888,
+   "false_duplicate_rate": 0.02531645569620253,
+   "precision_pooled": 0.6153846153846154
+  },
+  {
+   "threshold": 0.9,
+   "confirm_call_rate": 0.034129692832764506,
+   "recall": 0.037037037037037035,
+   "confirm_recall_when_retrieved": 0.09090909090909091,
+   "proposal_rate_when_original_absent": 0.0125,
+   "precision_on_pairs": 0.8333333333333334,
+   "false_duplicate_rate": 0.0189873417721519,
+   "precision_pooled": 0.5555555555555556
+  },
+  {
+   "threshold": 0.91,
+   "confirm_call_rate": 0.017064846416382253,
+   "recall": 0.022222222222222223,
+   "confirm_recall_when_retrieved": 0.05454545454545454,
+   "proposal_rate_when_original_absent": 0.0125,
+   "precision_on_pairs": 0.75,
+   "false_duplicate_rate": 0.006329113924050633,
+   "precision_pooled": 0.6
+  },
+  {
+   "threshold": 0.92,
+   "confirm_call_rate": 0.017064846416382253,
+   "recall": 0.022222222222222223,
+   "confirm_recall_when_retrieved": 0.05454545454545454,
+   "proposal_rate_when_original_absent": 0.0125,
+   "precision_on_pairs": 0.75,
+   "false_duplicate_rate": 0.006329113924050633,
+   "precision_pooled": 0.6
+  }
+ ]
+}

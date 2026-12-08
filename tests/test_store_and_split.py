@@ -1,6 +1,6 @@
 from triage_agent.data import store
 from triage_agent.data.labels import load_label_map
-from triage_agent.data.split import Example, eligible_examples, make_split
+from triage_agent.data.split import Example, eligible_examples, make_split, split_pairs
 
 REPO = "pytest-dev/pytest"
 
@@ -45,14 +45,47 @@ def test_type_events_from_timeline_keeps_only_type_events():
     assert [(e.kind, e.name) for e in events] == [("label", "type: bug"), ("issue_type", None)]
 
 
-def test_duplicate_pairs_need_an_earlier_original_in_store():
+def corpus_with(conn, *issues):
+    for n, created, *state in issues:
+        item = api_issue(n, created, state=state[0] if state else "closed")
+        store.upsert_corpus_issue(conn, store.issue_from_api(REPO, item))
+
+
+def test_duplicate_pairs_need_an_earlier_closed_original_in_corpus():
     conn = store.connect(":memory:")
-    for n, created in [(1, "2026-01-01"), (2, "2026-02-01"), (3, "2026-03-01")]:
-        store.upsert_issue(conn, store.issue_from_api(REPO, api_issue(n, created)))
+    corpus_with(
+        conn, (1, "2026-01-01"), (2, "2026-02-01"), (3, "2026-03-01"), (4, "2026-04-01", "open")
+    )
     store.upsert_duplicate(conn, REPO, 3, 1, "graphql")  # valid
     store.upsert_duplicate(conn, REPO, 2, 3, "comment")  # original is newer: leak
-    store.upsert_duplicate(conn, REPO, 1, 999, "graphql")  # original not fetched
-    assert store.duplicate_pairs(conn, REPO) == [(3, 1)]
+    store.upsert_duplicate(conn, REPO, 1, 999, "graphql")  # original not in corpus
+    store.upsert_duplicate(conn, REPO, 4, 1, "timeline")  # duplicate still open
+    pairs = store.duplicate_pairs(conn, REPO)
+    assert [(p.duplicate, p.original, p.source) for p in pairs] == [(3, 1, "graphql")]
+    assert pairs[0].created_at == "2026-03-01"
+
+
+def test_timeline_marks_never_override_a_stronger_source():
+    conn = store.connect(":memory:")
+    store.upsert_duplicate(conn, REPO, 10, 1, "graphql")
+    store.upsert_duplicate(conn, REPO, 11, 2, "comment")
+    store.upsert_duplicate(conn, REPO, 12, None, "none")
+    written = store.apply_duplicate_marks(conn, REPO, {10: 5, 11: 6, 12: 7, 13: 8})
+    rows = conn.execute("SELECT number, original, source FROM duplicates ORDER BY number")
+    assert [tuple(r) for r in rows] == [
+        (10, 1, "graphql"),
+        (11, 6, "timeline"),
+        (12, 7, "timeline"),
+        (13, 8, "timeline"),
+    ]
+    assert written == 3
+
+
+def test_corpus_fetch_leaves_the_label_split_alone():
+    conn = store.connect(":memory:")
+    corpus_with(conn, (1, "2026-01-01"), (2, "2026-02-01"))
+    assert store.all_issues(conn, REPO) == []
+    assert store.corpus_numbers(conn, REPO) == [1, 2]
 
 
 def test_split_is_temporal_and_excludes_ineligible():
@@ -82,3 +115,13 @@ def test_split_is_temporal_and_excludes_ineligible():
 def test_make_split_orders_newest_first_regardless_of_input():
     ex = [Example(1, "bug", "2026-01-01"), Example(2, "bug", "2026-03-01")]
     assert make_split(ex, 1)["holdout"][0].number == 2
+
+
+def test_pairs_split_on_the_holdout_cutoff():
+    pairs = [
+        store.DupPair(1, 0, "2024-06-27T23:59:59Z", "comment"),
+        store.DupPair(2, 0, "2024-06-28T00:00:00Z", "graphql"),
+    ]
+    out = split_pairs(pairs, "2024-06-28T00:00:00Z")
+    assert [p.duplicate for p in out["dev"]] == [1]
+    assert [p.duplicate for p in out["holdout"]] == [2]

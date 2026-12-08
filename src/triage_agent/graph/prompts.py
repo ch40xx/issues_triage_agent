@@ -1,6 +1,7 @@
 """Agent prompts. Each is a static system prefix; issue text only ever goes in the user turn."""
 
 from triage_agent import rubric
+from triage_agent.text import clean_body
 
 # contrastive rules target the baseline's main confusion: questions and maintenance work
 # being called "bug" because they mention an error
@@ -42,5 +43,43 @@ reproduction on their own:
 Ignore versions; they are checked separately. Judge only the text. Reply with JSON only."""
 
 
+# one candidate per call: the 3-at-once prompt over-claimed whether or not the original was shown
+CONFIRM_DUPLICATE_SYSTEM = """\
+You check whether a new pytest issue is a duplicate of one earlier issue.
+
+The earlier issue was found by a similarity search, which always returns something. Most of the
+time it is not a real duplicate.
+
+First, shared_detail: copy from the new issue the most specific thing that the earlier issue
+mentions too, such as an exact error message, an option or flag, a function, fixture, hook or
+config name. Copy it exactly, at most one line. If they share only a general area of pytest,
+leave it empty.
+
+Then one verdict:
+- "same": the same problem or the same requested change. Resolving the earlier issue would
+  resolve the new one, and a maintainer would close the new issue and point to it.
+- "related": overlapping topic, symptom or code, but the new issue would stay open.
+- "different": unrelated.
+
+These are NOT enough for "same" on their own:
+- the same area of pytest (fixtures, warnings, assertion rewriting...),
+- the same error type or a similar traceback with a different cause,
+- a related request that would still leave the new issue's ask open.
+If unsure between "same" and "related", choose "related". Judge only the text. Reply with JSON
+only."""
+
+
 def issue_message(title: str, body: str) -> dict[str, str]:
     return {"role": "user", "content": f"Title: {title}\n\nBody:\n{body or '(empty)'}"}
+
+
+def pair_message(
+    title: str, body: str, candidate: dict, *, body_chars: int, excerpt_chars: int
+) -> dict[str, str]:
+    new = clean_body(body, body_chars) or "(empty)"
+    earlier = clean_body(candidate["body"], excerpt_chars) or "(empty)"
+    return {
+        "role": "user",
+        "content": f"New issue\nTitle: {title}\n\nBody:\n{new}\n\n---\n\n"
+        f"Earlier issue #{candidate['number']}\nTitle: {candidate['title']}\n\n{earlier}",
+    }

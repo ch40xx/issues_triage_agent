@@ -1,6 +1,6 @@
 # 0002 — One local model for every step
 
-**Status:** accepted (kickoff)
+**Status:** accepted (kickoff); for evals, partly superseded by ADR 0011 (subagent backend, M3)
 
 ## Context
 The roadmap routed classification to `qwen3.5:9b` and drafting to `gpt-oss:20b`. The two together need more

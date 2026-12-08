@@ -1,0 +1,178 @@
+{
+ "kind": "dup-replay",
+ "source_results": "evals/results/agent-dev-20261208T142339.json",
+ "source_git": {
+  "commit": "849c93efbb72731de3ea34c5abd422d11b69aae9",
+  "dirty": true,
+  "dirty_files": [
+   "evals/results/dataset-pytest-dev__pytest.json",
+   "src/triage_agent/data/split.py",
+   "src/triage_agent/data/store.py",
+   "src/triage_agent/evals/dup_threshold.py",
+   "src/triage_agent/evals/run_eval.py",
+   "src/triage_agent/graph/build.py",
+   "src/triage_agent/graph/prompts.py",
+   "src/triage_agent/graph/state.py",
+   "tests/test_baseline.py",
+   "tests/test_graph.py",
+   "tests/test_metrics.py",
+   "docs/adr/0009-duplicate-search.md",
+   "docs/adr/0010-run-token-budget.md",
+   "docs/learnings/m3-duplicates-budget.md",
+   "egm_lite_alternatives.md",
+   "egm_lite_checklist.md",
+   "evals/results/agent-dev-20261208T140203.json",
+   "evals/results/dup-threshold-dev-20261208T142155.json"
+  ]
+ },
+ "source_prompt_sha256": "a1534ef971f0a5b24a7ff95a5adef7a5a4db28730a57283d0be6c1810fdb42bb",
+ "split": "dev",
+ "git": {
+  "commit": "849c93efbb72731de3ea34c5abd422d11b69aae9",
+  "dirty": true,
+  "dirty_files": [
+   "evals/results/dataset-pytest-dev__pytest.json",
+   "src/triage_agent/data/split.py",
+   "src/triage_agent/data/store.py",
+   "src/triage_agent/evals/dup_threshold.py",
+   "src/triage_agent/evals/run_eval.py",
+   "src/triage_agent/graph/build.py",
+   "src/triage_agent/graph/prompts.py",
+   "src/triage_agent/graph/state.py",
+   "tests/test_baseline.py",
+   "tests/test_graph.py",
+   "tests/test_metrics.py",
+   "docs/adr/0009-duplicate-search.md",
+   "docs/adr/0010-run-token-budget.md",
+   "docs/learnings/m3-duplicates-budget.md",
+   "egm_lite_alternatives.md",
+   "egm_lite_checklist.md",
+   "evals/results/agent-dev-20261208T140203.json",
+   "evals/results/agent-dev-20261208T142339.json",
+   "evals/results/dup-threshold-dev-20261208T142155.json",
+   "src/triage_agent/evals/dup_replay.py"
+  ]
+ },
+ "grid": [
+  {
+   "rule": "same",
+   "k": 1,
+   "retrieved_in_candidates": 0.3037037037037037,
+   "recall": 0.2814814814814815,
+   "confirm_recall_when_retrieved": 0.926829268292683,
+   "proposal_rate_when_original_absent": 0.1702127659574468,
+   "precision_on_pairs": 0.7037037037037037,
+   "false_duplicate_rate": 0.12658227848101267
+  },
+  {
+   "rule": "same",
+   "k": 2,
+   "retrieved_in_candidates": 0.37777777777777777,
+   "recall": 0.31851851851851853,
+   "confirm_recall_when_retrieved": 0.8431372549019608,
+   "proposal_rate_when_original_absent": 0.20238095238095238,
+   "precision_on_pairs": 0.7049180327868853,
+   "false_duplicate_rate": 0.14556962025316456
+  },
+  {
+   "rule": "same",
+   "k": 3,
+   "retrieved_in_candidates": 0.4074074074074074,
+   "recall": 0.3333333333333333,
+   "confirm_recall_when_retrieved": 0.8181818181818182,
+   "proposal_rate_when_original_absent": 0.225,
+   "precision_on_pairs": 0.6716417910447762,
+   "false_duplicate_rate": 0.15822784810126583
+  },
+  {
+   "rule": "same+detail",
+   "k": 1,
+   "retrieved_in_candidates": 0.3037037037037037,
+   "recall": 0.25925925925925924,
+   "confirm_recall_when_retrieved": 0.8536585365853658,
+   "proposal_rate_when_original_absent": 0.1595744680851064,
+   "precision_on_pairs": 0.7,
+   "false_duplicate_rate": 0.10759493670886076
+  },
+  {
+   "rule": "same+detail",
+   "k": 2,
+   "retrieved_in_candidates": 0.37777777777777777,
+   "recall": 0.2962962962962963,
+   "confirm_recall_when_retrieved": 0.7843137254901961,
+   "proposal_rate_when_original_absent": 0.20238095238095238,
+   "precision_on_pairs": 0.7017543859649122,
+   "false_duplicate_rate": 0.12658227848101267
+  },
+  {
+   "rule": "same+detail",
+   "k": 3,
+   "retrieved_in_candidates": 0.4074074074074074,
+   "recall": 0.3037037037037037,
+   "confirm_recall_when_retrieved": 0.7454545454545455,
+   "proposal_rate_when_original_absent": 0.2125,
+   "precision_on_pairs": 0.6721311475409836,
+   "false_duplicate_rate": 0.13924050632911392
+  },
+  {
+   "rule": "same+in_new",
+   "k": 1,
+   "retrieved_in_candidates": 0.3037037037037037,
+   "recall": 0.16296296296296298,
+   "confirm_recall_when_retrieved": 0.5365853658536586,
+   "proposal_rate_when_original_absent": 0.0851063829787234,
+   "precision_on_pairs": 0.7333333333333333,
+   "false_duplicate_rate": 0.056962025316455694
+  },
+  {
+   "rule": "same+in_new",
+   "k": 2,
+   "retrieved_in_candidates": 0.37777777777777777,
+   "recall": 0.17777777777777778,
+   "confirm_recall_when_retrieved": 0.47058823529411764,
+   "proposal_rate_when_original_absent": 0.13095238095238096,
+   "precision_on_pairs": 0.6486486486486487,
+   "false_duplicate_rate": 0.06329113924050633
+  },
+  {
+   "rule": "same+in_new",
+   "k": 3,
+   "retrieved_in_candidates": 0.4074074074074074,
+   "recall": 0.18518518518518517,
+   "confirm_recall_when_retrieved": 0.45454545454545453,
+   "proposal_rate_when_original_absent": 0.1375,
+   "precision_on_pairs": 0.6097560975609756,
+   "false_duplicate_rate": 0.06329113924050633
+  },
+  {
+   "rule": "same+in_both",
+   "k": 1,
+   "retrieved_in_candidates": 0.3037037037037037,
+   "recall": 0.07407407407407407,
+   "confirm_recall_when_retrieved": 0.24390243902439024,
+   "proposal_rate_when_original_absent": 0.06382978723404255,
+   "precision_on_pairs": 0.625,
+   "false_duplicate_rate": 0.012658227848101266
+  },
+  {
+   "rule": "same+in_both",
+   "k": 2,
+   "retrieved_in_candidates": 0.37777777777777777,
+   "recall": 0.08888888888888889,
+   "confirm_recall_when_retrieved": 0.23529411764705882,
+   "proposal_rate_when_original_absent": 0.07142857142857142,
+   "precision_on_pairs": 0.6,
+   "false_duplicate_rate": 0.0189873417721519
+  },
+  {
+   "rule": "same+in_both",
+   "k": 3,
+   "retrieved_in_candidates": 0.4074074074074074,
+   "recall": 0.0962962962962963,
+   "confirm_recall_when_retrieved": 0.23636363636363636,
+   "proposal_rate_when_original_absent": 0.075,
+   "precision_on_pairs": 0.5652173913043478,
+   "false_duplicate_rate": 0.0189873417721519
+  }
+ ]
+}

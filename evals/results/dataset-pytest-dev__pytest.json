@@ -45,10 +45,36 @@
    }
   }
  },
- "closed_as_duplicate": {
-  "comment": 1,
+ "duplicate_rows_by_source": {
+  "comment": 159,
   "graphql": 31,
-  "none": 3
+  "none": 3,
+  "timeline": 24
  },
- "duplicate_pairs_resolvable": 18
+ "duplicate_pairs_resolvable": 173,
+ "duplicate_rows_unresolvable": {
+  "duplicate_still_open": 9,
+  "original_newer": 30,
+  "original_not_in_corpus": 5
+ },
+ "search_corpus_issues": 6476,
+ "duplicate_pairs": {
+  "holdout_cutoff": "2024-06-28T05:36:30Z",
+  "holdout": {
+   "n": 34,
+   "by_source": {
+    "comment": 7,
+    "timeline": 1,
+    "graphql": 26
+   }
+  },
+  "dev": {
+   "n": 139,
+   "by_source": {
+    "comment": 136,
+    "timeline": 2,
+    "graphql": 1
+   }
+  }
+ }
 }

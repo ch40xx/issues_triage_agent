@@ -19,3 +19,9 @@ __pycache__/
 *.sqlite
 *.db
 data/raw/
+
+# rows of eval runs in progress (resumable); the finished results file is what gets committed
+evals/results/.partial/
+
+# subagent answer batches (issue text stays local, like data/raw)
+data/llm_queue/
