@@ -1,11 +1,16 @@
-"""Hand-label missing-info on bugs (decision Q17). Never shows model output, so labels stay blind.
+"""Missing-info labels on bugs (decisions Q13, Q17). Never shows model predictions.
 
-uv run python -m triage_agent.data.label_missing
+Human, full queue:     uv run python -m triage_agent.data.label_missing
+Human, audit sample:   uv run python -m triage_agent.data.label_missing --audit
+Model labelling:       --export q.jsonl, label it elsewhere, --import labels.jsonl --source X
 """
 
 import argparse
+import json
+import random
 import sqlite3
 from collections.abc import Callable
+from pathlib import Path
 
 from triage_agent.data import store
 from triage_agent.data.split import load_split, split_path
@@ -17,13 +22,21 @@ Missing info = the bug report lacks ANY of:
   2. the observed behaviour (traceback, error output, or what went wrong)
   3. pytest and Python versions
 Answer: y = missing info, n = complete, s = skip, q = quit"""
+AUDIT_SIZE = 20
+AUDIT_SEED = 0
 
 
-def queue(split_doc: dict, labeled: dict[int, bool], dev_quota: int) -> list[int]:
+def queue(split_doc: dict, labeled: set[int] | dict, dev_quota: int) -> list[int]:
     """All holdout bugs first (they gate the holdout run), then up to dev_quota dev bugs."""
     holdout = [e["number"] for e in split_doc["holdout"] if e["label"] == "bug"]
     dev = [e["number"] for e in split_doc["dev"] if e["label"] == "bug"][:dev_quota]
     return [n for n in holdout + dev if n not in labeled]
+
+
+def audit_sample(split_doc: dict, size: int = AUDIT_SIZE, seed: int = AUDIT_SEED) -> list[int]:
+    """Fixed random holdout bugs a human labels blind, to measure model-label agreement."""
+    bugs = sorted(e["number"] for e in split_doc["holdout"] if e["label"] == "bug")
+    return sorted(random.Random(seed).sample(bugs, min(size, len(bugs))))
 
 
 def label_loop(
@@ -46,10 +59,44 @@ def label_loop(
         if answer == "q":
             break
         if answer in {"y", "n"}:
-            store.set_missing_info(conn, repo, number, answer == "y")
+            store.set_missing_info(conn, repo, number, answer == "y", source=store.HUMAN)
             conn.commit()
             done += 1
     return done
+
+
+def export_queue(conn: sqlite3.Connection, repo: str, numbers: list[int], path: Path) -> int:
+    """Only title + cleaned body leave the store: the same view a human labeller gets."""
+    with path.open("w") as f:
+        for number in numbers:
+            issue = store.get_issue(conn, repo, number)
+            if issue is None:
+                continue
+            row = {"number": number, "title": issue.title, "body": clean_body(issue.body, 4000)}
+            f.write(json.dumps(row) + "\n")
+    return len(numbers)
+
+
+def import_labels(
+    conn: sqlite3.Connection, repo: str, path: Path, source: str, allowed: set[int]
+) -> int:
+    if source == store.HUMAN:
+        raise ValueError("imported labels must name the model that made them")
+    n = 0
+    for line in path.read_text().splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row["number"] not in allowed:
+            raise ValueError(f"#{row['number']} is not in the labelling queue")
+        if not isinstance(row["missing"], bool):
+            raise ValueError(f"#{row['number']}: 'missing' must be true/false")
+        store.set_missing_info(
+            conn, repo, row["number"], row["missing"], source=source, note=row.get("reason")
+        )
+        n += 1
+    conn.commit()
+    return n
 
 
 def main() -> None:
@@ -57,14 +104,35 @@ def main() -> None:
     parser.add_argument("--repo", default="pytest-dev/pytest")
     parser.add_argument("--db", default="data/triage.sqlite")
     parser.add_argument("--dev-quota", type=int, default=30)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--audit", action="store_true", help="human-label the fixed audit sample")
+    mode.add_argument("--export", type=Path, help="write the queue as jsonl for a model labeller")
+    mode.add_argument("--import", dest="import_path", type=Path, help="read model labels (jsonl)")
+    parser.add_argument("--source", help="labeller name for --import, e.g. claude-opus-5-5")
     args = parser.parse_args()
 
     conn = store.connect(args.db)
-    todo = queue(
-        load_split(split_path(args.repo)),
-        store.missing_info_labels(conn, args.repo),
-        args.dev_quota,
-    )
+    split_doc = load_split(split_path(args.repo))
+    by_source = store.labels_by_source(conn, args.repo)
+    full_queue = queue(split_doc, set(), args.dev_quota)
+
+    if args.export:
+        done = set(by_source.get(args.source, {})) if args.source else set()
+        todo = [n for n in full_queue if n not in done]
+        print(
+            f"exported {export_queue(conn, args.repo, todo, args.export)} issues to {args.export}"
+        )
+        return
+    if args.import_path:
+        if not args.source:
+            parser.error("--import needs --source")
+        n = import_labels(conn, args.repo, args.import_path, args.source, set(full_queue))
+        print(f"imported {n} labels from {args.source}")
+        return
+
+    human = by_source.get(store.HUMAN, {})
+    pool = audit_sample(split_doc) if args.audit else full_queue
+    todo = [n for n in pool if n not in human]
     print(f"{len(todo)} bugs to label. Progress is saved after every answer.")
     done = label_loop(conn, args.repo, todo)
     print(f"\nlabeled {done} this session")

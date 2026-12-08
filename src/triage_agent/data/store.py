@@ -48,12 +48,15 @@ CREATE TABLE IF NOT EXISTS duplicates (
     source TEXT NOT NULL,           -- 'graphql' | 'comment' | 'none'
     PRIMARY KEY (repo, number)
 );
+-- one row per labeller, so human audit labels and claude labels can be compared
 CREATE TABLE IF NOT EXISTS missing_info_labels (
     repo TEXT NOT NULL,
     number INTEGER NOT NULL,
+    source TEXT NOT NULL,           -- 'human' or the labelling model, e.g. 'claude-opus-5-5'
     missing INTEGER NOT NULL,       -- 1 = missing info per the rubric
+    note TEXT,
     labeled_at TEXT NOT NULL,
-    PRIMARY KEY (repo, number)
+    PRIMARY KEY (repo, number, source)
 );
 CREATE TABLE IF NOT EXISTS snapshots (
     repo TEXT PRIMARY KEY,
@@ -98,8 +101,29 @@ def connect(path: str | Path) -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    _migrate_label_source(conn)
     conn.executescript(SCHEMA)
     return conn
+
+
+def _migrate_label_source(conn: sqlite3.Connection) -> None:
+    """Pre-`source` label tables only ever held hand labels; keep them, tagged human."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(missing_info_labels)")}
+    if not cols or "source" in cols:
+        return
+    conn.executescript(
+        """
+        ALTER TABLE missing_info_labels RENAME TO missing_info_labels_old;
+        CREATE TABLE missing_info_labels (
+            repo TEXT NOT NULL, number INTEGER NOT NULL, source TEXT NOT NULL,
+            missing INTEGER NOT NULL, note TEXT, labeled_at TEXT NOT NULL,
+            PRIMARY KEY (repo, number, source)
+        );
+        INSERT INTO missing_info_labels
+            SELECT repo, number, 'human', missing, NULL, labeled_at FROM missing_info_labels_old;
+        DROP TABLE missing_info_labels_old;
+        """
+    )
 
 
 def issue_from_api(repo: str, item: dict[str, Any]) -> Issue:
@@ -233,17 +257,44 @@ def type_events(conn: sqlite3.Connection, repo: str, number: int) -> list[TypeEv
     return [TypeEvent(**dict(r)) for r in rows]
 
 
-def set_missing_info(conn: sqlite3.Connection, repo: str, number: int, missing: bool) -> None:
+HUMAN = "human"
+
+
+def set_missing_info(
+    conn: sqlite3.Connection,
+    repo: str,
+    number: int,
+    missing: bool,
+    *,
+    source: str = HUMAN,
+    note: str | None = None,
+) -> None:
     conn.execute(
-        "INSERT INTO missing_info_labels VALUES (?, ?, ?, ?) ON CONFLICT (repo, number) "
-        "DO UPDATE SET missing=excluded.missing, labeled_at=excluded.labeled_at",
-        (repo, number, int(missing), now_iso()),
+        "INSERT INTO missing_info_labels VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (repo, number, source) DO UPDATE SET "
+        "missing=excluded.missing, note=excluded.note, labeled_at=excluded.labeled_at",
+        (repo, number, source, int(missing), note, now_iso()),
     )
 
 
-def missing_info_labels(conn: sqlite3.Connection, repo: str) -> dict[int, bool]:
-    rows = conn.execute("SELECT number, missing FROM missing_info_labels WHERE repo=?", (repo,))
-    return {r["number"]: bool(r["missing"]) for r in rows}
+def labels_by_source(conn: sqlite3.Connection, repo: str) -> dict[str, dict[int, bool]]:
+    out: dict[str, dict[int, bool]] = {}
+    rows = conn.execute(
+        "SELECT number, source, missing FROM missing_info_labels WHERE repo=?", (repo,)
+    )
+    for r in rows:
+        out.setdefault(r["source"], {})[r["number"]] = bool(r["missing"])
+    return out
+
+
+def missing_info_labels(conn: sqlite3.Connection, repo: str) -> dict[int, tuple[bool, str]]:
+    """Resolved ground truth: a human label wins over a model label for the same issue."""
+    resolved: dict[int, tuple[bool, str]] = {}
+    for source, labels in labels_by_source(conn, repo).items():
+        for number, missing in labels.items():
+            if number not in resolved or source == HUMAN:
+                resolved[number] = (missing, source)
+    return resolved
 
 
 def duplicate_pairs(conn: sqlite3.Connection, repo: str) -> list[tuple[int, int]]:

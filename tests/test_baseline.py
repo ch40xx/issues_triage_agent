@@ -1,9 +1,11 @@
+import pytest
+
 from tests.test_llm_client import FakeCompletions, fake_client, make_response
 from triage_agent import baseline
 from triage_agent.data import store
-from triage_agent.data.label_missing import label_loop, queue
+from triage_agent.data.label_missing import audit_sample, import_labels, label_loop, queue
 from triage_agent.evals import metrics
-from triage_agent.evals.run_baseline import evaluate, unlabeled_bugs
+from triage_agent.evals.run_baseline import evaluate, holdout_blockers, unlabeled_bugs
 from triage_agent.llm.client import ChatResult, Usage
 from triage_agent.text import TRUNCATION_MARKER, clean_body
 
@@ -64,6 +66,8 @@ def test_evaluate_counts_parse_failures_and_missing_info():
             ),
         )
     store.set_missing_info(conn, REPO, 1, True)
+    store.set_missing_info(conn, REPO, 1, False, source="claude-x")
+    store.set_missing_info(conn, REPO, 3, True, source="claude-x")
     examples = [
         {"number": 1, "label": "bug"},
         {"number": 2, "label": "docs"},
@@ -83,8 +87,16 @@ def test_evaluate_counts_parse_failures_and_missing_info():
     assert m["label"]["parse_failures"] == 1
     assert m["label"]["accuracy"] == 2 / 3
     assert m["label"]["confusion"]["docs"][metrics.PARSE_FAIL] == 1
-    # only issue 1 is a bug with a hand label
-    assert m["missing_info"]["n"] == 1 and m["missing_info"]["accuracy"] == 1.0
+    # issue 1: human label wins over claude; issue 3: claude label (pred False -> wrong)
+    mi = m["missing_info"]
+    assert mi["n"] == 2 and mi["accuracy"] == 0.5
+    assert mi["label_sources"] == {"human": 1, "claude-x": 1}
+    assert mi["labeller_agreement"]["claude-x"] == {
+        "n": 1,
+        "agree": 0,
+        "rate": 0.0,
+        "disagreements": [1],
+    }
     assert m["usage"]["model_seconds_total"] == 0.3
     assert unlabeled_bugs(examples, {1: True}) == [3]
 
@@ -110,4 +122,51 @@ def test_label_loop_saves_answers_and_quits():
     answers = iter(["maybe", "y", "s", "q"])
     done = label_loop(conn, REPO, [1, 2, 3], ask=lambda _: next(answers), show=lambda _: None)
     assert done == 1
-    assert store.missing_info_labels(conn, REPO) == {1: True}
+    assert store.missing_info_labels(conn, REPO) == {1: (True, "human")}
+
+
+def test_audit_sample_is_fixed_and_from_holdout_bugs():
+    split = {"holdout": [{"number": n, "label": "bug"} for n in range(50)], "dev": []}
+    split["holdout"].append({"number": 99, "label": "docs"})
+    first = audit_sample(split, size=20)
+    assert first == audit_sample(split, size=20)
+    assert len(first) == 20 and 99 not in first
+
+
+def test_import_rejects_unknown_issues_and_human_source(tmp_path):
+    conn = store.connect(":memory:")
+    path = tmp_path / "labels.jsonl"
+    path.write_text('{"number": 5, "missing": true, "reason": "no versions"}\n')
+    with pytest.raises(ValueError):
+        import_labels(conn, REPO, path, "human", {5})
+    with pytest.raises(ValueError):
+        import_labels(conn, REPO, path, "claude-x", {6})
+    assert import_labels(conn, REPO, path, "claude-x", {5}) == 1
+    assert store.labels_by_source(conn, REPO) == {"claude-x": {5: True}}
+
+
+def test_migration_keeps_old_labels_as_human(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "old.sqlite"
+    old = sqlite3.connect(db)
+    old.execute(
+        "CREATE TABLE missing_info_labels (repo TEXT, number INTEGER, missing INTEGER, "
+        "labeled_at TEXT, PRIMARY KEY (repo, number))"
+    )
+    old.execute("INSERT INTO missing_info_labels VALUES (?, 7, 1, 'now')", (REPO,))
+    old.commit()
+    old.close()
+    assert store.labels_by_source(store.connect(db), REPO) == {"human": {7: True}}
+
+
+def test_holdout_blocked_until_labelled_and_audited():
+    conn = store.connect(":memory:")
+    split = {"holdout": [{"number": n, "label": "bug"} for n in range(3)], "dev": []}
+    assert len(holdout_blockers(conn, REPO, split)) == 2
+    for n in range(3):
+        store.set_missing_info(conn, REPO, n, True, source="claude-x")
+    assert len(holdout_blockers(conn, REPO, split)) == 1
+    for n in range(3):
+        store.set_missing_info(conn, REPO, n, True)
+    assert holdout_blockers(conn, REPO, split) == []

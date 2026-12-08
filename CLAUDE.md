@@ -57,6 +57,6 @@ docs: context7 before unfamiliar APIs
 - `make run` — API with reload on :8000
 - `make docker-build && make docker-run` — container on host network
 - `make fetch` / `make split` — github issues → sqlite → temporal split + stats
-- `make label` — hand-label missing-info (the user does this, never a model)
+- `make label` / `make label-audit` — human missing-info labels (full queue / 20-issue audit). Model labels go through `label_missing --export/--import` with their `--source` recorded (ADR 0006)
 - `make eval-dev` / `make eval` — baseline on dev / holdout (holdout refuses until labelled)
 - later: `docker compose up` (M7)

@@ -8,6 +8,7 @@ import json
 import sqlite3
 import subprocess
 import time
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,6 +19,7 @@ import httpx
 from triage_agent import baseline
 from triage_agent.config import get_settings
 from triage_agent.data import store
+from triage_agent.data.label_missing import audit_sample
 from triage_agent.data.labels import load_label_map
 from triage_agent.data.split import load_split, split_path
 from triage_agent.evals import metrics
@@ -44,8 +46,39 @@ def git_state() -> dict[str, Any]:
     return {"commit": run("git", "rev-parse", "HEAD"), "dirty": bool(run("git", "status", "-s"))}
 
 
-def unlabeled_bugs(examples: list[dict], labels: dict[int, bool]) -> list[int]:
+def unlabeled_bugs(examples: list[dict], labels: dict) -> list[int]:
     return [e["number"] for e in examples if e["label"] == "bug" and e["number"] not in labels]
+
+
+def holdout_blockers(conn: sqlite3.Connection, repo: str, split_doc: dict) -> list[str]:
+    """Labels and the human audit must exist before any baseline output on the holdout."""
+    problems = []
+    unlabeled = unlabeled_bugs(split_doc["holdout"], store.missing_info_labels(conn, repo))
+    if unlabeled:
+        problems.append(f"{len(unlabeled)} holdout bugs have no missing-info label")
+    human = store.labels_by_source(conn, repo).get(store.HUMAN, {})
+    unaudited = [n for n in audit_sample(split_doc) if n not in human]
+    if unaudited:
+        problems.append(f"{len(unaudited)} audit issues lack a human label: run `make label-audit`")
+    return problems
+
+
+def label_agreement(by_source: dict[str, dict[int, bool]], numbers: set[int]) -> dict[str, Any]:
+    """Human vs each model labeller on the issues both labelled: is the model a usable labeller?"""
+    human = by_source.get(store.HUMAN, {})
+    out = {}
+    for source, labels in by_source.items():
+        if source == store.HUMAN:
+            continue
+        both = sorted(n for n in numbers if n in human and n in labels)
+        agree = sum(human[n] == labels[n] for n in both)
+        out[source] = {
+            "n": len(both),
+            "agree": agree,
+            "rate": agree / len(both) if both else None,
+            "disagreements": [n for n in both if human[n] != labels[n]],
+        }
+    return out
 
 
 def evaluate(
@@ -55,7 +88,7 @@ def evaluate(
     classes: tuple[str, ...],
     predict_fn: PredictFn = baseline.predict,
 ) -> dict[str, Any]:
-    hand_labels = store.missing_info_labels(conn, repo)
+    labels = store.missing_info_labels(conn, repo)
     rows = []
     for ex in examples:
         issue = store.get_issue(conn, repo, ex["number"])
@@ -67,7 +100,12 @@ def evaluate(
                 "number": ex["number"],
                 "true": ex["label"],
                 "pred": pred.label if pred else metrics.PARSE_FAIL,
-                "missing_true": hand_labels.get(ex["number"]) if ex["label"] == "bug" else None,
+                "missing_true": labels[ex["number"]][0]
+                if ex["label"] == "bug" and ex["number"] in labels
+                else None,
+                "missing_source": labels[ex["number"]][1]
+                if ex["label"] == "bug" and ex["number"] in labels
+                else None,
                 "missing_pred": pred.missing_info if pred else None,
                 **result.usage.model_dump(exclude={"model"}),
             }
@@ -80,7 +118,7 @@ def evaluate(
     def macro(sample: list[tuple[str, str]]) -> float:
         return metrics.macro_f1([t for t, _ in sample], [p for _, p in sample], classes)
 
-    # missing-info is judged on true bugs with a hand label (decision Q13); a parse
+    # missing-info is judged on true bugs with a label (decision Q13); a parse
     # failure counts as a wrong answer, not a skipped one
     mi = [r for r in rows if r["missing_true"] is not None]
     mi_true = [r["missing_true"] for r in mi]
@@ -100,7 +138,15 @@ def evaluate(
             "confusion": metrics.confusion(y_true, y_pred, classes),
             "parse_failures": y_pred.count(metrics.PARSE_FAIL),
         },
-        "missing_info": metrics.binary(mi_true, mi_pred) if mi else None,
+        "missing_info": {
+            **metrics.binary(mi_true, mi_pred),
+            "label_sources": dict(Counter(r["missing_source"] for r in mi)),
+            "labeller_agreement": label_agreement(
+                store.labels_by_source(conn, repo), {r["number"] for r in rows}
+            ),
+        }
+        if mi
+        else None,
         "usage": {
             "prompt_tokens_total": sum(r["prompt_tokens"] for r in rows),
             "completion_tokens_total": sum(r["completion_tokens"] for r in rows),
@@ -124,7 +170,7 @@ def main() -> None:
     parser.add_argument(
         "--allow-unlabeled",
         action="store_true",
-        help="run on holdout before every holdout bug has a missing-info hand label",
+        help="run on holdout before labels and the human audit are complete",
     )
     args = parser.parse_args()
 
@@ -135,10 +181,10 @@ def main() -> None:
     if split_doc["label_map_sha256"] != lm.sha256:
         parser.error("label map changed since the split was built; rebuild the split")
 
-    # decision Q17: hand labels come before any model output on the holdout
-    missing = unlabeled_bugs(examples, store.missing_info_labels(conn, args.repo))
-    if args.split == "holdout" and missing and not args.allow_unlabeled:
-        parser.error(f"{len(missing)} holdout bugs lack a missing-info label; run `make label`")
+    # decisions Q17 / ADR 0006: labels and the human audit come before holdout output
+    blockers = holdout_blockers(conn, args.repo, split_doc) if args.split == "holdout" else []
+    if blockers and not args.allow_unlabeled:
+        parser.error("; ".join(blockers))
 
     settings = get_settings()
     started = datetime.now(UTC)

@@ -27,7 +27,8 @@ M1 — Data + baseline: code done on `milestone-1-data-baseline` (stacked on `mi
 - Current body used (edits = known limitation). Raw data stays local; split ids + stats are committed.
 - Fetch: httpx + REST + GraphQL `duplicateOf`; newest-first until 260 eligible or 2,000 issues.
 - Baseline = one structured-output prompt (label + missing_info); parse failures count as wrong.
-- Missing-info judged on bugs only; hand-labelled blind with a 3-point rubric; `make eval` refuses the holdout until labelled (ADR 0005).
+- Missing-info judged on bugs only, using a 3-point rubric; `make eval` refuses the holdout until labelled (ADR 0005).
+- Changed after the grilling session: a Claude subagent labels missing-info; a human blind-labels a fixed 20-issue holdout audit sample; agreement is reported (ADR 0006).
 
 ## Done
 - M0: FastAPI `/health`; `llm/client.py` (one JSON log line per call: tokens, reasoning chars, latency, est. cost; thinking off by default); unit tests with an injected fake client; `make smoke` live test; two-stage Dockerfile; Makefile; GitHub Actions CI (lint + tests). ADRs 0001–0003, `docs/learnings/m0-scaffold.md`.

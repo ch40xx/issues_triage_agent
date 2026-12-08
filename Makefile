@@ -1,4 +1,4 @@
-.PHONY: install lint fmt test smoke run docker-build docker-run fetch split label eval eval-dev
+.PHONY: install lint fmt test smoke run docker-build docker-run fetch split label label-audit eval eval-dev
 
 IMAGE := triage-agent
 # load .env only if it exists; uv errors on a missing --env-file
@@ -42,6 +42,10 @@ split:
 
 label:
 	uv run python -m triage_agent.data.label_missing
+
+# 20 fixed holdout bugs, labelled blind by a human to check the model labeller
+label-audit:
+	uv run python -m triage_agent.data.label_missing --audit
 
 eval-dev:
 	uv run $(ENV_FILE) python -m triage_agent.evals.run_baseline --split dev
