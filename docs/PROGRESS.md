@@ -1,7 +1,7 @@
 # Progress
 
 ## Current milestone
-M4 — Human in the loop: done on `milestone-4-human-in-loop` (not pushed; PR pending). M0–M3 are merged into
+M4 — Human in the loop: done on `milestone-4-human-in-loop`, PR #5 open (squash-merge is the user's). M0–M3 are merged into
 `main`. Next: M5 plan (evals on the holdout).
 
 ## Milestones
@@ -76,8 +76,8 @@ M4 — Human in the loop: done on `milestone-4-human-in-loop` (not pushed; PR pe
   wording vs M3 code).
 
 ## Handoff (2026-12-08, end of M4)
-- **State:** M4 is uncommitted work on `milestone-4-human-in-loop` (branched from `main` after PR #4 merged).
-  Commit, push and PR need the user's OK. Push with `git -c 'credential.helper=!gh auth git-credential' push
+- **State:** M4 is pushed on `milestone-4-human-in-loop`, PR #5 open; the user squash-merges it. Then
+  M5 branches off updated `main`. Push with `git -c 'credential.helper=!gh auth git-credential' push
   https://github.com/ch40xx/issues_triage_agent.git <branch>` (SSH key needs a passphrase; fetch the same way).
 - **Local leftovers from the manual check:** `data/checkpoints.sqlite` holds 10 runs; 9 are still pending
   (`GET /runs?status=pending` after `make run`), useful for trying the approval flow. `data/triage.sqlite`
@@ -95,7 +95,7 @@ M4 — Human in the loop: done on `milestone-4-human-in-loop` (not pushed; PR pe
   yourself and say what you decided.
 
 ## Next
-- Commit + push + PR for M4 (needs the user's OK).
+- Squash-merge PR #5 (the user).
 - M5 plan (plan mode): agent vs baseline on the holdout on one backend, tokens/latency per node (now including
   `draft_reply`), a scored rubric for drafts, failure analysis.
 
