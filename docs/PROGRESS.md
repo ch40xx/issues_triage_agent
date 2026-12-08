@@ -1,7 +1,7 @@
 # Progress
 
 ## Current milestone
-M1 — Data + baseline: done on `milestone-1-data-baseline` (PR #2, stacked on PR #1). Latest commits not pushed yet. Next: merge M0, retarget + rebase M1, merge, then plan M2.
+M2 — Graph core: in progress on `milestone-2-graph-core`. M0 (PR #1) and M1 (PR #2) are merged into `main`.
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
@@ -36,8 +36,7 @@ M1 — Data + baseline: done on `milestone-1-data-baseline` (PR #2, stacked on P
 - M1: read-only GitHub fetcher, SQLite store, ground-truth rules, temporal split (`evals/splits/`), dataset stats, missing-info labelling (Claude + human audit, rubric v2), baseline on dev and holdout in `evals/results/`. ADRs 0004–0007, `docs/learnings/m1-data-baseline.md`.
 
 ## Next
-- Merge PR #1 (M0) once CI runs; then retarget PR #2 to `main`, rebase, merge.
-- Plan M2 (graph core). Holdout baseline to beat: see the README table / `evals/results/baseline-holdout-20261208T101026.json`.
+- Build M2 (approved plan): prepare → classify → [bug: check_version (regex) → check_missing_info] → finalize; explicit needs_human route; dev-only comparison with the baseline.
 - Put a read-only fine-grained `GITHUB_TOKEN` in `.env` (the first fetch used the gh login token in-memory).
 
 ## Open questions / pending decisions

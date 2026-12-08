@@ -47,9 +47,12 @@ label:
 label-audit:
 	uv run python -m triage_agent.data.label_missing --audit
 
-eval-dev:
-	uv run $(ENV_FILE) python -m triage_agent.evals.run_baseline --split dev
+SYSTEM ?= agent
 
-# refuses to run until every holdout bug has a missing-info hand label
+# `make eval-dev SYSTEM=baseline` for the single-prompt baseline
+eval-dev:
+	uv run $(ENV_FILE) python -m triage_agent.evals.run_eval --system $(SYSTEM) --split dev
+
+# refuses to run until holdout labels and the human audit exist
 eval:
-	uv run $(ENV_FILE) python -m triage_agent.evals.run_baseline --split holdout
+	uv run $(ENV_FILE) python -m triage_agent.evals.run_eval --system $(SYSTEM) --split holdout

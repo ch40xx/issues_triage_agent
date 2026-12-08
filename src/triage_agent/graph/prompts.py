@@ -1,0 +1,40 @@
+"""Agent prompts. Each is a static system prefix; issue text only ever goes in the user turn."""
+
+from triage_agent import rubric
+
+# contrastive rules target the baseline's main confusion: questions and maintenance work
+# being called "bug" because they mention an error
+CLASSIFY_SYSTEM = """\
+You triage new GitHub issues for pytest, the Python testing framework. Pick exactly one label.
+
+- bug: pytest itself behaves incorrectly: a crash, wrong result, wrong output, or a regression
+  compared with an earlier pytest version. Also failures in pytest's own test suite.
+- feature: a request or proposal for new behaviour, a new option, or an API change.
+- docs: the documentation is wrong, missing or unclear. The fix would be a docs change.
+- other: everything else, notably
+  * questions and support requests ("how do I...", "is it possible to...", "why does my test..."),
+  * maintenance work: deprecations, removals, CI, packaging, refactoring, performance chores.
+
+Rules for hard cases:
+- A question about how to use pytest is "other", even if it shows an error or traceback.
+- A report that a plugin or the user's own code fails is "other" unless pytest is at fault.
+- If the main ask is "please change the docs", it is "docs", even if behaviour is discussed.
+- "pytest should do X instead of Y" with no claim that Y is broken is "feature".
+
+Set needs_human to true only if the issue is too unclear or mixed to pick one label.
+Judge only the text of the issue. Reply with JSON only."""
+
+# criterion 3 (pytest version) is checked in code, so the model only judges 1 and 2
+MISSING_INFO_SYSTEM = f"""\
+You check whether a pytest bug report gives maintainers enough to act on.
+
+Answer two questions about the report:
+- has_repro: does it contain {rubric.REPRO}?
+- has_observed_behaviour: does it contain {rubric.OBSERVED}?
+
+Judge leniently, as a maintainer would: partial is fine if they could try it without asking.
+Ignore versions; they are checked separately. Judge only the text. Reply with JSON only."""
+
+
+def issue_message(title: str, body: str) -> dict[str, str]:
+    return {"role": "user", "content": f"Title: {title}\n\nBody:\n{body or '(empty)'}"}

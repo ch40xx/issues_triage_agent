@@ -4,6 +4,7 @@ import random
 from collections.abc import Callable, Sequence
 
 PARSE_FAIL = "PARSE_FAIL"
+ROUTED_HUMAN = "HUMAN"
 
 
 def accuracy(y_true: Sequence[str], y_pred: Sequence[str]) -> float:
@@ -13,7 +14,7 @@ def accuracy(y_true: Sequence[str], y_pred: Sequence[str]) -> float:
 def confusion(
     y_true: Sequence[str], y_pred: Sequence[str], classes: Sequence[str]
 ) -> dict[str, dict[str, int]]:
-    cols = [*classes, PARSE_FAIL]
+    cols = [*classes, PARSE_FAIL, ROUTED_HUMAN]
     table = {t: dict.fromkeys(cols, 0) for t in classes}
     for t, p in zip(y_true, y_pred, strict=True):
         table[t][p if p in cols else PARSE_FAIL] += 1
