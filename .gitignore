@@ -1,0 +1,20 @@
+# private planning — stays local, Claude Code can still read it
+private/
+
+# secrets and local settings
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# local data
+*.sqlite
+*.db
+data/raw/
