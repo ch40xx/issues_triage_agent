@@ -90,6 +90,16 @@ def test_thinking_on_omits_reasoning_effort():
     assert result.usage.reasoning_chars == 3
 
 
+def test_seed_sent_only_when_set(monkeypatch):
+    monkeypatch.delenv("LLM_SEED", raising=False)
+    completions = FakeCompletions(make_response())
+    chat(MSGS, client=fake_client(completions))
+    assert "seed" not in completions.calls[0]
+    monkeypatch.setenv("LLM_SEED", "2")
+    chat(MSGS, client=fake_client(completions))
+    assert completions.calls[1]["seed"] == 2
+
+
 def test_model_defaults_to_env(monkeypatch):
     monkeypatch.setenv("LLM_MODEL", "some-hosted-model")
     completions = FakeCompletions(make_response())

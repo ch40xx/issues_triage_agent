@@ -28,6 +28,7 @@ class Settings:
     embed_model: str
     triage_db: str
     checkpoint_db: str
+    llm_seed: int | None = None
 
 
 def get_settings() -> Settings:
@@ -49,4 +50,7 @@ def get_settings() -> Settings:
         triage_db=os.getenv("TRIAGE_DB", "data/triage.sqlite"),
         # paused served runs; separate file so deleting it drops pending reviews, not data
         checkpoint_db=os.getenv("CHECKPOINT_DB", "data/checkpoints.sqlite"),
+        # temp 0 alone isn't repeatable on ollama across sessions (#11346); a seed fixes the
+        # sampler's draws, not gpu batching, so evals still run several passes (ADR 0013)
+        llm_seed=int(seed) if (seed := os.getenv("LLM_SEED")) else None,
     )

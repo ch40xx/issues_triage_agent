@@ -110,6 +110,19 @@ CREATE TABLE IF NOT EXISTS runs (
     title TEXT NOT NULL,
     started_at TEXT NOT NULL
 );
+-- m5: drafted replies from one eval results file, scored per rubric criterion (ADR 0013)
+CREATE TABLE IF NOT EXISTS draft_scores (
+    run TEXT NOT NULL,                      -- results file stem, e.g. agent-holdout-<ts>
+    number INTEGER NOT NULL,
+    source TEXT NOT NULL,                   -- human, or the model that scored
+    rubric TEXT NOT NULL,
+    warranted INTEGER NOT NULL,
+    accurate INTEGER NOT NULL,
+    ask_adds_value INTEGER,                 -- null: the comment has no model sentence
+    sendable INTEGER NOT NULL,
+    note TEXT,
+    PRIMARY KEY (run, number, source, rubric)
+);
 """
 
 

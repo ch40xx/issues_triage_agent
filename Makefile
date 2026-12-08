@@ -1,4 +1,4 @@
-.PHONY: install lint fmt test smoke run docker-build docker-run fetch fetch-corpus split label label-audit eval eval-dev index eval-retrieval answers-status answers-export
+.PHONY: install lint fmt test smoke run docker-build docker-run fetch fetch-corpus split label label-audit eval eval-dev index eval-retrieval answers-status answers-export report draft-audit
 
 IMAGE := triage-agent
 # load .env only if it exists; uv errors on a missing --env-file
@@ -55,21 +55,33 @@ SYSTEM ?= agent
 # where model answers come from: local (ollama/gpu) or subagent (claude code subagents, no gpu;
 # a run stops with exit 3 while answers are pending: `make answers-export`, answer, import, resume)
 BACKEND ?= local
+# m5: sampler seed, one per pass (`make eval SYSTEM=agent SEED=2`); recorded in the results meta
+SEED_ARG := $(if $(SEED),--seed $(SEED),)
 
 # `make eval-dev SYSTEM=baseline` for the single-prompt baseline
 eval-dev:
-	LLM_BACKEND=$(BACKEND) uv run $(ENV_FILE) python -m triage_agent.evals.run_eval --system $(SYSTEM) --split dev
+	LLM_BACKEND=$(BACKEND) uv run $(ENV_FILE) python -m triage_agent.evals.run_eval --system $(SYSTEM) --split dev $(SEED_ARG)
 
 # refuses to run until holdout labels and the human audit exist
 eval:
-	LLM_BACKEND=$(BACKEND) uv run $(ENV_FILE) python -m triage_agent.evals.run_eval --system $(SYSTEM) --split holdout
+	LLM_BACKEND=$(BACKEND) uv run $(ENV_FILE) python -m triage_agent.evals.run_eval --system $(SYSTEM) --split holdout $(SEED_ARG)
 
 # m3: embedding + keyword indexes over the corpus, then retrieval-only metrics on dev pairs
 index:
 	uv run python -m triage_agent.dups.index $(if $(RECIPES),$(foreach r,$(RECIPES),--recipe $(r)),)
 
+SPLIT ?= dev
 eval-retrieval:
-	uv run python -m triage_agent.evals.retrieval --split dev
+	uv run python -m triage_agent.evals.retrieval --split $(SPLIT)
+
+# m5: agent vs baseline over seeded passes, one file per pass, paired in order
+# make report BASELINE="b1.json b2.json b3.json" AGENT="a1.json a2.json a3.json" RETRIEVAL=r.json
+report:
+	uv run python -m triage_agent.evals.report --baseline $(BASELINE) --agent $(AGENT) $(if $(RETRIEVAL),--retrieval $(RETRIEVAL),)
+
+# m5: 10 fixed drafts from one agent results file, scored blind by a human
+draft-audit:
+	uv run python -m triage_agent.evals.draft_score --results $(RESULTS) --audit
 
 answers-status:
 	uv run python -m triage_agent.llm.answers status
