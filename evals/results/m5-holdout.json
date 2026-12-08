@@ -1233,5 +1233,38 @@
    ]
   ]
  },
- "draft_scores": null
+ "draft_scores": {
+  "rubric": "v1",
+  "n_drafts": 24,
+  "by_source": {
+   "claude-opus-5-5": {
+    "n": 24,
+    "warranted": {
+     "rate": 0.5416666666666666,
+     "n": 24
+    },
+    "accurate": {
+     "rate": 0.75,
+     "n": 24
+    },
+    "ask_adds_value": {
+     "rate": 0.16666666666666666,
+     "n": 12
+    },
+    "sendable": {
+     "rate": 0.4166666666666667,
+     "n": 24
+    }
+   }
+  },
+  "human_agreement": {
+   "claude-opus-5-5": {
+    "n": 0,
+    "warranted": null,
+    "accurate": null,
+    "ask_adds_value": null,
+    "sendable": null
+   }
+  }
+ }
 }

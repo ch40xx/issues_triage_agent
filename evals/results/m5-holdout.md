@@ -60,6 +60,15 @@ Agent by node (per issue, mean over passes):
 
 Budget stops (agent): 0. GPU guard pauses: baseline 0 s, agent 0 s; max 74 (74–74) °C. No dollars: local, unpriced.
 
+## Drafts (agent pass 1)
+
+24 drafts, rubric v1 (`evals/draft_score.py`). Share scored yes (n judged).
+
+| scorer | warranted | accurate | ask_adds_value | sendable |
+|---|---|---|---|---|
+| claude-opus-5-5 | 0.54 (24) | 0.75 (24) | 0.17 (12) | 0.42 (24) |
+| human = claude-opus-5-5 (n 0) | – | – | – | – |
+
 ## Files
 - `evals/results/baseline-holdout-20261208T193858.json`
 - `evals/results/baseline-holdout-20261208T194026.json`
