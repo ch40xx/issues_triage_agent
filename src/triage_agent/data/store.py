@@ -1,0 +1,261 @@
+"""SQLite issue store. Upserts everywhere so a re-run of the fetch is safe."""
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS issues (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT,
+    state TEXT NOT NULL,
+    state_reason TEXT,
+    created_at TEXT NOT NULL,
+    closed_at TEXT,
+    author TEXT,
+    author_type TEXT,
+    author_association TEXT,
+    labels TEXT NOT NULL,           -- json list of label names at snapshot time
+    issue_type TEXT,                -- github native type (Bug/Feature/Task) if set
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (repo, number)
+);
+-- who applied type info, from the timeline; needed for the "not the author" ground-truth rule
+CREATE TABLE IF NOT EXISTS type_events (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    kind TEXT NOT NULL,             -- 'label' or 'issue_type'
+    name TEXT,                      -- label name; null for issue_type (event doesn't carry it)
+    actor TEXT,
+    actor_type TEXT,
+    created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS type_events_issue ON type_events (repo, number);
+CREATE TABLE IF NOT EXISTS timelines_fetched (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    PRIMARY KEY (repo, number)
+);
+CREATE TABLE IF NOT EXISTS duplicates (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    original INTEGER,               -- null when closed as duplicate but the original is unknown
+    source TEXT NOT NULL,           -- 'graphql' | 'comment' | 'none'
+    PRIMARY KEY (repo, number)
+);
+CREATE TABLE IF NOT EXISTS missing_info_labels (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    missing INTEGER NOT NULL,       -- 1 = missing info per the rubric
+    labeled_at TEXT NOT NULL,
+    PRIMARY KEY (repo, number)
+);
+CREATE TABLE IF NOT EXISTS snapshots (
+    repo TEXT PRIMARY KEY,
+    taken_at TEXT NOT NULL,
+    n_issues INTEGER NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True)
+class Issue:
+    repo: str
+    number: int
+    title: str
+    body: str
+    state: str
+    state_reason: str | None
+    created_at: str
+    closed_at: str | None
+    author: str | None
+    author_type: str | None
+    author_association: str | None
+    labels: tuple[str, ...]
+    issue_type: str | None
+
+
+@dataclass(frozen=True)
+class TypeEvent:
+    kind: str
+    name: str | None
+    actor: str | None
+    actor_type: str | None
+    created_at: str | None
+
+
+def now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def connect(path: str | Path) -> sqlite3.Connection:
+    if str(path) != ":memory:":
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def issue_from_api(repo: str, item: dict[str, Any]) -> Issue:
+    user = item.get("user") or {}
+    return Issue(
+        repo=repo,
+        number=item["number"],
+        title=item["title"],
+        body=item.get("body") or "",
+        state=item["state"],
+        state_reason=item.get("state_reason"),
+        created_at=item["created_at"],
+        closed_at=item.get("closed_at"),
+        author=user.get("login"),
+        author_type=user.get("type"),
+        author_association=item.get("author_association"),
+        labels=tuple(label["name"] for label in item.get("labels", [])),
+        issue_type=(item.get("type") or {}).get("name"),
+    )
+
+
+def type_events_from_timeline(timeline: list[dict[str, Any]]) -> list[TypeEvent]:
+    events = []
+    for ev in timeline:
+        kind = ev.get("event")
+        if kind not in ("labeled", "issue_type_added", "issue_type_changed"):
+            continue
+        actor = ev.get("actor") or {}
+        events.append(
+            TypeEvent(
+                kind="label" if kind == "labeled" else "issue_type",
+                name=(ev.get("label") or {}).get("name") if kind == "labeled" else None,
+                actor=actor.get("login"),
+                actor_type=actor.get("type"),
+                created_at=ev.get("created_at"),
+            )
+        )
+    return events
+
+
+def upsert_issue(conn: sqlite3.Connection, issue: Issue) -> None:
+    conn.execute(
+        """
+        INSERT INTO issues VALUES
+            (:repo, :number, :title, :body, :state, :state_reason, :created_at, :closed_at,
+             :author, :author_type, :author_association, :labels, :issue_type, :fetched_at)
+        ON CONFLICT (repo, number) DO UPDATE SET
+            title=excluded.title, body=excluded.body, state=excluded.state,
+            state_reason=excluded.state_reason, closed_at=excluded.closed_at,
+            author_association=excluded.author_association, labels=excluded.labels,
+            issue_type=excluded.issue_type, fetched_at=excluded.fetched_at
+        """,
+        {**issue.__dict__, "labels": json.dumps(list(issue.labels)), "fetched_at": now_iso()},
+    )
+
+
+def replace_type_events(
+    conn: sqlite3.Connection, repo: str, number: int, events: list[TypeEvent]
+) -> None:
+    conn.execute("DELETE FROM type_events WHERE repo=? AND number=?", (repo, number))
+    conn.executemany(
+        "INSERT INTO type_events VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [(repo, number, e.kind, e.name, e.actor, e.actor_type, e.created_at) for e in events],
+    )
+    conn.execute("INSERT OR IGNORE INTO timelines_fetched VALUES (?, ?)", (repo, number))
+
+
+def has_timeline(conn: sqlite3.Connection, repo: str, number: int) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM timelines_fetched WHERE repo=? AND number=?", (repo, number)
+    ).fetchone()
+    return row is not None
+
+
+def upsert_duplicate(
+    conn: sqlite3.Connection, repo: str, number: int, original: int | None, source: str
+) -> None:
+    conn.execute(
+        "INSERT INTO duplicates VALUES (?, ?, ?, ?) ON CONFLICT (repo, number) DO UPDATE SET "
+        "original=excluded.original, source=excluded.source",
+        (repo, number, original, source),
+    )
+
+
+def has_duplicate_row(conn: sqlite3.Connection, repo: str, number: int) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM duplicates WHERE repo=? AND number=?", (repo, number)
+    ).fetchone()
+    return row is not None
+
+
+def record_snapshot(conn: sqlite3.Connection, repo: str, taken_at: str) -> None:
+    n = conn.execute("SELECT COUNT(*) FROM issues WHERE repo=?", (repo,)).fetchone()[0]
+    conn.execute(
+        "INSERT INTO snapshots VALUES (?, ?, ?) ON CONFLICT (repo) DO UPDATE SET "
+        "taken_at=excluded.taken_at, n_issues=excluded.n_issues",
+        (repo, taken_at, n),
+    )
+
+
+def get_snapshot(conn: sqlite3.Connection, repo: str) -> str | None:
+    row = conn.execute("SELECT taken_at FROM snapshots WHERE repo=?", (repo,)).fetchone()
+    return row["taken_at"] if row else None
+
+
+def _row_to_issue(row: sqlite3.Row) -> Issue:
+    data = dict(row)
+    data.pop("fetched_at")
+    data["labels"] = tuple(json.loads(data["labels"]))
+    return Issue(**data)
+
+
+def get_issue(conn: sqlite3.Connection, repo: str, number: int) -> Issue | None:
+    row = conn.execute("SELECT * FROM issues WHERE repo=? AND number=?", (repo, number)).fetchone()
+    return _row_to_issue(row) if row else None
+
+
+def all_issues(conn: sqlite3.Connection, repo: str) -> list[Issue]:
+    rows = conn.execute(
+        "SELECT * FROM issues WHERE repo=? ORDER BY created_at DESC, number DESC", (repo,)
+    )
+    return [_row_to_issue(r) for r in rows]
+
+
+def type_events(conn: sqlite3.Connection, repo: str, number: int) -> list[TypeEvent]:
+    rows = conn.execute(
+        "SELECT kind, name, actor, actor_type, created_at FROM type_events "
+        "WHERE repo=? AND number=?",
+        (repo, number),
+    )
+    return [TypeEvent(**dict(r)) for r in rows]
+
+
+def set_missing_info(conn: sqlite3.Connection, repo: str, number: int, missing: bool) -> None:
+    conn.execute(
+        "INSERT INTO missing_info_labels VALUES (?, ?, ?, ?) ON CONFLICT (repo, number) "
+        "DO UPDATE SET missing=excluded.missing, labeled_at=excluded.labeled_at",
+        (repo, number, int(missing), now_iso()),
+    )
+
+
+def missing_info_labels(conn: sqlite3.Connection, repo: str) -> dict[int, bool]:
+    rows = conn.execute("SELECT number, missing FROM missing_info_labels WHERE repo=?", (repo,))
+    return {r["number"]: bool(r["missing"]) for r in rows}
+
+
+def duplicate_pairs(conn: sqlite3.Connection, repo: str) -> list[tuple[int, int]]:
+    """(duplicate, original) where the original is in the store and was created earlier."""
+    rows = conn.execute(
+        """
+        SELECT d.number, d.original FROM duplicates d
+        JOIN issues dup ON dup.repo = d.repo AND dup.number = d.number
+        JOIN issues orig ON orig.repo = d.repo AND orig.number = d.original
+        WHERE d.repo = ? AND orig.created_at < dup.created_at
+        ORDER BY d.number
+        """,
+        (repo,),
+    )
+    return [(r[0], r[1]) for r in rows]

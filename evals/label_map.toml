@@ -1,0 +1,29 @@
+# maps pytest's maintainer labels to the 4 classes the agent predicts (decision Q14).
+# aspect labels describe a quality, not a type: ignored when a primary class is present,
+# and map to "other" when they're the only type info.
+repo = "pytest-dev/pytest"
+classes = ["bug", "feature", "docs", "other"]
+aspects = [
+    "type: backward compatibility",
+    "type: deprecation",
+    "type: removal",
+    "type: infrastructure",
+    "type: performance",
+    "type: refactoring",
+]
+
+[labels]
+"type: bug" = "bug"
+"type: regression" = "bug"
+"type: selftests" = "bug"
+"type: proposal" = "feature"
+"type: enhancement" = "feature"
+"type: feature-branch" = "feature"
+"type: docs" = "docs"
+"type: question" = "other"
+
+# github native issue types
+[issue_types]
+Bug = "bug"
+Feature = "feature"
+Task = "other"
