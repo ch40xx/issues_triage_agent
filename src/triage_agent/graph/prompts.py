@@ -83,3 +83,26 @@ def pair_message(
         "content": f"New issue\nTitle: {title}\n\nBody:\n{new}\n\n---\n\n"
         f"Earlier issue #{candidate['number']}\nTitle: {candidate['title']}\n\n{earlier}",
     }
+
+
+# the reply around this sentence is a code template: it already thanks the reporter, lists what's
+# missing in general terms and points at any possible duplicate. the model only makes the ask
+# concrete, so it's only called when something is missing
+DRAFT_ASK_SYSTEM = """\
+You help a pytest maintainer reply to a new bug report. The reply already thanks the reporter and
+lists, in general terms, what is missing. Write ONE sentence that makes the ask specific to this
+report: point at their own code, command, error or setup where that helps.
+
+Rules:
+- one sentence, at most 40 words, phrased as a polite request or question to the reporter;
+- no links, no @mentions, no issue numbers;
+- do not guess the cause, promise a fix, or thank them again.
+Reply with JSON only."""
+
+
+def draft_message(title: str, body: str, missing: list[str]) -> dict[str, str]:
+    return {
+        "role": "user",
+        "content": f"Missing from the report: {'; '.join(missing)}\n\n"
+        f"Title: {title}\n\nBody:\n{body or '(empty)'}",
+    }

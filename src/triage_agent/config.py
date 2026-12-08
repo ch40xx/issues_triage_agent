@@ -26,6 +26,8 @@ class Settings:
     llm_timeout_s: float
     llm_max_retries: int
     embed_model: str
+    triage_db: str
+    checkpoint_db: str
 
 
 def get_settings() -> Settings:
@@ -43,4 +45,8 @@ def get_settings() -> Settings:
         llm_timeout_s=float(os.getenv("LLM_TIMEOUT_S", "120")),
         llm_max_retries=int(os.getenv("LLM_MAX_RETRIES", "2")),
         embed_model=os.getenv("EMBED_MODEL", "nomic-embed-text"),
+        # issues, embeddings and the actions table the api writes approved actions to
+        triage_db=os.getenv("TRIAGE_DB", "data/triage.sqlite"),
+        # paused served runs; separate file so deleting it drops pending reviews, not data
+        checkpoint_db=os.getenv("CHECKPOINT_DB", "data/checkpoints.sqlite"),
     )

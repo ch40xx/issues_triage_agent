@@ -7,6 +7,7 @@ from triage_agent.graph.build import (
     CHECK_MISSING,
     CLASSIFY,
     CONFIRM_DUP,
+    DRAFT,
     FIND_DUPS,
     RECURSION_LIMIT,
     build_graph,
@@ -16,10 +17,12 @@ from triage_agent.graph.build import (
 from triage_agent.graph.prompts import (
     CLASSIFY_SYSTEM,
     CONFIRM_DUPLICATE_SYSTEM,
+    DRAFT_ASK_SYSTEM,
     MISSING_INFO_SYSTEM,
 )
 
 COMPLETE_BUG = "pytest 8.3.2\n```python\ndef test(): ...\n```\nTraceback: KeyError"
+DEFAULT_ASK = '{"ask": "Could you share the full traceback?"}'
 
 
 class ScriptedCompletions:
@@ -29,6 +32,7 @@ class ScriptedCompletions:
         CLASSIFY_SYSTEM: CLASSIFY,
         MISSING_INFO_SYSTEM: CHECK_MISSING,
         CONFIRM_DUPLICATE_SYSTEM: CONFIRM_DUP,
+        DRAFT_ASK_SYSTEM: DRAFT,
     }
 
     def __init__(
@@ -37,12 +41,14 @@ class ScriptedCompletions:
         missing: list[str] | None = None,
         confirm: list[str] = (),
         reasoning: str | None = None,
+        draft: list[str] = (),
     ):
         self.reasoning = reasoning
         self.answers = {
             CLASSIFY_SYSTEM: list(classify),
             MISSING_INFO_SYSTEM: list(missing or []),
             CONFIRM_DUPLICATE_SYSTEM: list(confirm),
+            DRAFT_ASK_SYSTEM: list(draft),
         }
         self.calls: list[str] = []
         self.kwargs: list[dict] = []
@@ -51,7 +57,10 @@ class ScriptedCompletions:
         system = kwargs["messages"][0]["content"]
         self.calls.append(self.NODES[system])
         self.kwargs.append(kwargs)
-        return make_response(self.answers[system].pop(0), reasoning=self.reasoning)
+        answers = self.answers[system]
+        # most tests don't care what the draft sentence says, only that the call happened
+        answer = answers.pop(0) if answers or system != DRAFT_ASK_SYSTEM else DEFAULT_ASK
+        return make_response(answer, reasoning=self.reasoning)
 
 
 def run(classify, missing=None, body=COMPLETE_BUG, **kwargs):
@@ -147,7 +156,10 @@ def test_graph_compiles_with_expected_nodes():
         "check_missing_info",
         "budget_exceeded",
         "finalize",
+        "draft_reply",
     } <= nodes
+    # the human gate exists only in the served graph (ADR 0012)
+    assert "human_review" not in nodes
 
 
 class FakeRetriever:

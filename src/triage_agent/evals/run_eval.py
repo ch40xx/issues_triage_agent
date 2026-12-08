@@ -58,6 +58,8 @@ class Prediction:
     dup_status: str = "disabled"
     dup_candidates: list[dict[str, Any]] = field(default_factory=list)
     dup_reason: str | None = None
+    proposed_comment: str | None = None
+    draft_status: str = "none"
 
 
 PredictFn = Callable[[IssueIn], Prediction]
@@ -112,6 +114,8 @@ def make_agent_predict(
             # no titles in the file: numbers, scores and judgements are enough for failure analysis
             [{k: v for k, v in c.items() if k != "title"} for c in r.dup_candidates],
             r.dup_reason,
+            r.proposed_comment,
+            r.draft_status,
         )
 
     return predict
@@ -302,6 +306,9 @@ def evaluate(
             "dup_status": pred.dup_status,
             "dup_reason": pred.dup_reason,
             "dup_candidates": pred.dup_candidates,
+            # kept for reading drafts now and scoring them in M5 (ADR 0012)
+            "proposed_comment": pred.proposed_comment,
+            "draft_status": pred.draft_status,
             "llm_calls": len(pred.usages),
             "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
             "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),

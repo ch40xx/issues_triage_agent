@@ -12,3 +12,16 @@ def clean_body(body: str | None, max_chars: int = 6000) -> str:
     if len(text) > max_chars:
         text = text[:max_chars].rstrip() + TRUNCATION_MARKER
     return text
+
+
+_QUOTE_CHARS = "`'\" "
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip(_QUOTE_CHARS).lower()
+
+
+def quoted_in(detail: str, text: str) -> bool:
+    """Is the model's quote really in this text? Case and whitespace don't count."""
+    detail = _norm(detail)
+    return bool(detail) and detail in _norm(text)

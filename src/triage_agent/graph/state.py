@@ -1,9 +1,9 @@
-"""Graph state and the structured outputs of the three LLM nodes."""
+"""Graph state, the structured outputs of the four LLM nodes, and the reviewer's decision."""
 
 import operator
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 IssueClass = Literal["bug", "feature", "docs", "other"]
 Route = Literal["auto", "human"]
@@ -50,8 +50,42 @@ class PairJudgement(BaseModel):
     verdict: Verdict
 
 
+class DraftAsk(BaseModel):
+    # one sentence: the template around it is code, so the model can't drop or invent a section
+    ask: str
+
+
+ReviewChoice = Literal["approve", "reject"]
+
+
+class CommentEdit(BaseModel):
+    # stripped first, so a blank edit is a 422 and not an approved empty comment
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class Decision(BaseModel):
+    """One choice per proposed action (ADR 0012): a class name replaces the label, text replaces
+    the comment."""
+
+    label: ReviewChoice | IssueClass
+    comment: ReviewChoice | CommentEdit
+
+
+DraftStatus = Literal[
+    "none",  # nothing to ask for: no comment drafted
+    "template_only",  # duplicate only: the template's own question is the ask, no call
+    "with_ask",  # template + the model's sentence
+    "ask_dropped",  # the sentence failed a guard; template alone
+    "ask_invalid",  # unparseable reply; template alone
+    "ask_failed",  # the model call errored (server down, timeout); template alone
+    "ask_skipped_budget",  # run already over budget; template alone, no call
+]
+
+
 class TriageState(TypedDict, total=False):
     # input
+    run_id: str | None  # served runs only: recorded with every applied action
+    repo: str
     title: str
     raw_body: str
     created_at: str  # duplicate search only sees issues opened before this
@@ -79,5 +113,11 @@ class TriageState(TypedDict, total=False):
     missing_info: bool | None
     route: Route
     route_reason: str
+    # draft_reply (code template + at most one llm sentence)
+    proposed_comment: str | None
+    draft_status: DraftStatus
+    # human_review (served graph only) + apply_actions
+    decision: dict[str, Any]
+    applied: list[dict[str, Any]]
     # every node appends its own record, so a run keeps a per-node token/latency trail
     usages: Annotated[list[dict[str, Any]], operator.add]

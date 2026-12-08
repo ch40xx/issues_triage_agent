@@ -1,15 +1,15 @@
 # Progress
 
 ## Current milestone
-M3 — Duplicates + budgets: done on `milestone-3-duplicates-budget` (not pushed; PR pending). M0–M2 are merged
-into `main`. Next: M4 plan (human in the loop).
+M4 — Human in the loop: done on `milestone-4-human-in-loop` (not pushed; PR pending). M0–M3 are merged into
+`main`. Next: M5 plan (evals on the holdout).
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
 - [x] M1 Data + baseline: fetch script, SQLite schema, label-provenance check, temporal split, duplicate ground truth, single-prompt baseline numbers
 - [x] M2 Graph core: state schema, classify + missing-info nodes, pydantic structured output, max-step limit, needs-human route
 - [x] M3 Duplicates + budgets: embedding index (time-filtered), find_duplicates + confirm node, per-run token budget
-- [ ] M4 Human in the loop: draft node, interrupt, approval endpoints, checkpoint/resume test, idempotent apply to actions table
+- [x] M4 Human in the loop: draft node, interrupt, approval endpoints, checkpoint/resume test, idempotent apply to actions table
 - [ ] M5 Evals: agent vs baseline on holdout, tokens/latency report in `evals/results/`, failure analysis
 - [ ] M6 MCP server (stretch): FastMCP over the issue store, used from Claude Code
 - [ ] M7 Ship: Docker Compose, README with real numbers only, architecture diagram, demo video
@@ -44,6 +44,16 @@ into `main`. Next: M4 plan (human in the loop).
   `LLM_BACKEND=local|subagent`. The user chose Claude Code subagents for evals for now (GPU overheating) and a
   hosted API for the shipped product (ADR 0011).
 
+## Decisions (M4, grilling Q1–Q16)
+- Actions: label + comment, no close. Comment = code template + at most one model sentence, only for a bug
+  missing info or a confirmed duplicate. Changed after the first real draft: duplicate-only comments make no
+  model call (the sentence repeated the template's question).
+- Gate only in the served graph (`build_graph(review=True)`); evals run the draft, not the pause.
+- Per-action decisions (label approve/reject/class; comment approve/reject/{text}); human-routed runs propose
+  no label. Idempotency key sha256(issue, action, payload), UNIQUE. No timeout; queue oldest first.
+- SqliteSaver in `data/checkpoints.sqlite`, thread_id = run_id; a `runs` table lists runs, status is read
+  from the checkpoint. The subagent backend can't serve requests (503). ADR 0012.
+
 ## Done
 - M0: FastAPI `/health`; `llm/client.py` (one JSON log line per call: tokens, reasoning chars, latency, est. cost; thinking off by default); unit tests with an injected fake client; `make smoke` live test; two-stage Dockerfile; Makefile; GitHub Actions CI (lint + tests). ADRs 0001–0003, `docs/learnings/m0-scaffold.md`.
 - M1: read-only GitHub fetcher, SQLite store, ground-truth rules, temporal split (`evals/splits/`), dataset stats, missing-info labelling (Claude + human audit, rubric v2), baseline on dev and holdout in `evals/results/`. ADRs 0004–0007, `docs/learnings/m1-data-baseline.md`.
@@ -52,31 +62,47 @@ into `main`. Next: M4 plan (human in the loop).
   per-candidate `confirm_duplicate` loop, run token budget, offline sweeps (`dup_threshold`, `dup_replay`),
   resumable eval runs, subagent answer store. Dev (qwen, iteration 3): duplicate recall 0.33, false-duplicate
   rate 0.16 (from 0.53), label metrics unchanged. ADRs 0009–0011, `docs/learnings/m3-duplicates-budget.md`.
+- M4: `draft_reply` (template + guarded `DraftAsk` sentence), `human_review` (interrupt) + `apply_actions`
+  (idempotent insert) in the served graph, `actions` + `runs` tables, FastAPI approval endpoints, eval rows
+  carry `proposed_comment`/`draft_status`. Tests: draft cases + guards, restart at review, re-run apply,
+  crash after classify, API flow + 404/409/422/503. Manual run on local Ollama: restart while pending,
+  approve with edit, re-send → 409. ~10 drafts read (notes only). ADR 0012, `docs/prd-m4.md`,
+  `docs/learnings/m4-human-in-loop.md`.
+  Then reviewed by two spec-only black-box testers (real API over HTTP, stub model; harnesses in the job tmp
+  dir, not the repo) and a code reviewer. Fixed: link/HTML/`GH-N` guard holes, backtick breakout in the quoted
+  detail, `{"text": "reject"}` read as a choice, lazy service so `/health` survives an unwritable data dir
+  (confirmed with `docker run`), model error on the draft sentence → template only. Known and left open: one
+  sentence not enforced; a budget stop hides the label / drops a duplicate confirmed mid-loop (ADR 0010
+  wording vs M3 code).
 
-## Handoff (2026-12-08, end of M3)
-- **State:** M3 is committed on `milestone-3-duplicates-budget`, not pushed. Pushing needs the user's OK; then
-  open the PR and squash-merge. Push with `git -c 'credential.helper=!gh auth git-credential' push
-  https://github.com/ch40xx/issues_triage_agent.git <branch>` (SSH key needs a passphrase).
-- **GPU:** don't run local-model evals without asking; the machine overheats. Default for evals is now
-  `BACKEND=subagent`. Spawning subagents spends the user's Claude plan: ask before anything big (a full k = 10
-  dev run is ~78 batches of 40).
-- **Paused experiment (k = 10 on Haiku subagents):** 3,090 requests queued in `data/llm_answers.sqlite`, the
-  first batch of 40 answered and imported (`subagent:claude-haiku-5-5`). Rows dir:
-  `evals/results/.partial/agent-dev-20261208T151711`; batches: `data/llm_queue/20261208T151826/`. To continue:
-  one haiku subagent per batch (INSTRUCTIONS.md in the batch dir says what to write), then
-  `answers import <files> --source subagent:claude-haiku-5-5`, `run_eval --resume <rows dir>` (queues the
-  missing-info round), export/answer/import again, resume, then `dup_replay` on the results file.
-- **Data:** `data/triage.sqlite` (issues, corpus, embeddings, duplicates, labels) and
-  `data/llm_answers.sqlite` are local and gitignored.
+## Handoff (2026-12-08, end of M4)
+- **State:** M4 is uncommitted work on `milestone-4-human-in-loop` (branched from `main` after PR #4 merged).
+  Commit, push and PR need the user's OK. Push with `git -c 'credential.helper=!gh auth git-credential' push
+  https://github.com/ch40xx/issues_triage_agent.git <branch>` (SSH key needs a passphrase; fetch the same way).
+- **Local leftovers from the manual check:** `data/checkpoints.sqlite` holds 10 runs; 9 are still pending
+  (`GET /runs?status=pending` after `make run`), useful for trying the approval flow. `data/triage.sqlite`
+  gained the `actions` table with 2 rows (issue 12446) and the `runs` table. Delete the checkpoint file and
+  `DELETE FROM actions; DELETE FROM runs;` to reset.
+- **The paused k = 10 experiment can't resume on M4 code:** the draft prompt changed the agent's
+  `prompt_sha256`, and `run_eval --resume` refuses. Finish it from the M3 merge commit (`ae322df`, e.g. a
+  worktree) or restart it on M4 code (it then also queues draft requests). Batches and rows dir as before:
+  `data/llm_queue/20261208T151826/`, `evals/results/.partial/agent-dev-20261208T151711`.
+- **GPU:** don't run local-model evals without asking; the default for evals is `BACKEND=subagent`. The M4
+  manual check made ~60 local calls (GPU peaked at 67 °C). Spawning subagents spends the user's Claude plan:
+  ask before anything big.
+- **Data:** `data/triage.sqlite`, `data/llm_answers.sqlite`, `data/checkpoints.sqlite` are local, gitignored.
 - **Working style:** the user approves each milestone plan. Inside an approved plan, make routine calls
   yourself and say what you decided.
 
 ## Next
-- Push + PR for M3 (needs the user's OK).
-- M4 plan (plan mode): draft node, interrupt, approval endpoints, checkpoint/resume test, idempotent apply to the
-  actions table. The draft node is a new LLM call: decide how it's evaluated on the subagent backend.
+- Commit + push + PR for M4 (needs the user's OK).
+- M5 plan (plan mode): agent vs baseline on the holdout on one backend, tokens/latency per node (now including
+  `draft_reply`), a scored rubric for drafts, failure analysis.
 
 ## Open questions / pending decisions
+- M4: an incomplete run (model server died mid-run) can only be continued in code (`invoke(None, config)`);
+  add a retry endpoint? The duplicate's shared detail can be uninformative (`-m` on #12166): minimum length?
+  Label payloads are class names (`bug`), not pytest's GitHub label names: map them when a sandbox repo exists.
 - Which k? On qwen, k = 1 → 3 trades recall 0.28 → 0.33 for false duplicates 0.13 → 0.16. The k = 10 replay
   is paused (Handoff). Thinking for confirm is deferred to M5.
 - Subagent-backend numbers measure Claude, not qwen: before any agent-vs-baseline claim, run the baseline on
@@ -98,4 +124,6 @@ Python, PyTorch, Hugging Face, git, Docker basics, Linux/shell
 ## Introduced, not yet solid
 FastAPI + TestClient, uvicorn, OpenAI-compatible chat API + usage, reasoning tokens, dependency injection for tests, JSON logging, pytest markers, Makefile, two-stage uv Docker builds, GitHub Actions, GitHub REST pagination + rate limits, GraphQL, httpx.MockTransport, sqlite3 upserts, tomllib, structured output (json_schema), macro-F1 + confusion matrix, bootstrap CI, PEP 695 generics, LangGraph StateGraph + reducers + conditional edges + recursion_limit, embeddings + cosine
 search, SQLite FTS5/BM25, hit@k/MRR + paired bootstrap, reciprocal rank fusion, loops in a LangGraph graph,
-offline replay of stored judgements, JSONL checkpoint + resume, content-addressed answer store
+offline replay of stored judgements, JSONL checkpoint + resume, content-addressed answer store,
+LangGraph interrupt + Command(resume) + SqliteSaver checkpointer, idempotency keys, FastAPI app factory +
+Annotated dependencies

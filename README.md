@@ -5,9 +5,9 @@ label, flags missing reproduction info, suggests likely duplicates and drafts a 
 every write. It is evaluated against maintainer labels on a held-out set of real issues and compared with a
 single-prompt baseline.
 
-**Status:** Milestones 2–3 are done: classification, missing-info detection, duplicate search with a per-run
-token budget. Human approval with drafting (M4) comes next. The agent hasn't been run on the holdout yet;
-that's M5.
+**Status:** Milestones 2–4 are done: classification, missing-info detection, duplicate search with a per-run
+token budget, and a drafted reply that waits for a maintainer's approval before anything is written. The agent
+hasn't been run on the holdout yet; that's M5.
 
 ## Dataset
 
@@ -92,6 +92,32 @@ three candidates in one prompt over-claimed; one call per candidate fixed most o
 Most of the missing recall is retrieval's, not the judge's. Nobody marks every duplicate, so some "false"
 proposals are real duplicates; the false-duplicate rate is pessimistic.
 
+## Approval (M4): draft, pause, apply once
+
+```
+… → finalize → draft_reply → human_review (pause) → apply_actions
+```
+Code writes the reply: what's missing from the report (by the rubric) and "possibly a duplicate of #N". The
+model adds at most one sentence that makes the ask specific to the report, and code drops that sentence if it
+contains a link, an @mention or a stray issue number. Every served run then pauses. The paused state is in
+SQLite, so it survives a restart. The reviewer approves, rejects or replaces the label and approves, rejects
+or edits the comment. Approved actions go into a local `actions` table (never to GitHub) under a content key,
+so the same write lands once however often it's retried. Evals run the draft but skip the pause. See
+[ADR 0012](docs/adr/0012-human-gate.md).
+
+```sh
+make run   # needs Ollama + data/triage.sqlite (make fetch)
+curl -s -X POST localhost:8000/triage -H 'content-type: application/json' -d '{"number": 12446}'
+# -> {"run_id": "…", "status": "pending", "proposal": {"label": "bug", "comment": "Thanks for…", …}}
+curl -s 'localhost:8000/runs?status=pending'          # the review queue, oldest first
+curl -s -X POST localhost:8000/runs/<run_id>/decision -H 'content-type: application/json' \
+     -d '{"label": "approve", "comment": {"text": "my edited reply"}}'
+# -> {"status": "done", "applied": [{"action": "label", "status": "applied"}, …]}
+# sending it again -> 409: the run is done, nothing is written twice
+```
+`{"title": …, "body": …}` triages pasted text instead of a stored issue. The interactive docs are at
+`/docs`.
+
 ## Run it
 
 Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) with `qwen3.5:9b` pulled.
@@ -100,7 +126,7 @@ Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) with 
 make install       # uv sync --locked
 make test          # unit tests, no network
 make smoke         # one live call to local Ollama
-make run           # API on http://localhost:8000/health
+make run           # API on http://localhost:8000 (/docs, /health; approval flow above)
 make docker-build && make docker-run
 
 # data + baseline (needs GITHUB_TOKEN in .env)

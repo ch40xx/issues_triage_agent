@@ -1,40 +1,49 @@
 """The triage graph:
 
 prepare → find_duplicates → [strong match: confirm_duplicate, once per candidate] → classify
-        → [bug: check_version → check_missing_info] → finalize
+        → [bug: check_version → check_missing_info] → finalize → draft_reply
+        → [served graph only: human_review (pause) → apply_actions]
 
-Deterministic nodes: prepare, find_duplicates, check_version, budget_exceeded, finalize, routing.
-LLM nodes (one judgement each): confirm_duplicate, classify, check_missing_info.
+Deterministic nodes: prepare, find_duplicates, check_version, budget_exceeded, finalize,
+apply_actions, routing. LLM nodes (one judgement each): confirm_duplicate, classify,
+check_missing_info, and draft_reply's optional sentence. human_review waits for a person.
 """
 
 import hashlib
 import json
-import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
-from openai import OpenAI
+from langgraph.types import interrupt
+from openai import APIError, OpenAI
 
+from triage_agent.data import store
 from triage_agent.dups.search import Retriever
+from triage_agent.graph import actions
 from triage_agent.graph.prompts import (
     CLASSIFY_SYSTEM,
     CONFIRM_DUPLICATE_SYSTEM,
+    DRAFT_ASK_SYSTEM,
     MISSING_INFO_SYSTEM,
+    draft_message,
     issue_message,
     pair_message,
 )
 from triage_agent.graph.state import (
     Classification,
+    Decision,
+    DraftAsk,
     MissingInfoCheck,
     PairJudgement,
     Route,
     TriageState,
 )
 from triage_agent.llm.client import ChatResult, chat_structured
-from triage_agent.text import clean_body
+from triage_agent.text import clean_body, quoted_in
 from triage_agent.versions import find_pytest_version
 
 MAX_CLASSIFY_ATTEMPTS = 2  # first try + one retry on a parse failure
@@ -47,12 +56,14 @@ DUP_EXCERPT_CHARS = 1500
 CONFIRM_MAX_TOKENS = 160  # a one-line quote + verdict
 # thinking spends max_tokens on reasoning first; too small a cap returns "" (M0 learnings)
 CONFIRM_THINKING_MAX_TOKENS = 2048
+DRAFT_MAX_TOKENS = 120  # one sentence of at most 40 words, in a json wrapper
 
 
 def recursion_limit_for(dup_k: int) -> int:
     # longest legal path: prepare, find_duplicates, confirm_duplicate x dup_k, classify x2,
-    # check_version, check_missing_info, finalize. headroom, but any accidental loop stops fast
-    return 7 + dup_k + 4
+    # check_version, check_missing_info, finalize, draft_reply, human_review, apply_actions.
+    # headroom, but any accidental loop stops fast
+    return 7 + dup_k + 4 + 3
 
 
 RECURSION_LIMIT = recursion_limit_for(DUP_K)
@@ -69,6 +80,7 @@ PREPARE, FIND_DUPS, CONFIRM_DUP, CLASSIFY, CHECK_VERSION, CHECK_MISSING = (
     "check_missing_info",
 )
 BUDGET_STOP, FINALIZE = "budget_exceeded", "finalize"
+DRAFT, REVIEW, APPLY = "draft_reply", "human_review", "apply_actions"
 
 
 # what a reviewer scans per candidate; bodies stay out of results
@@ -94,6 +106,8 @@ class AgentResult:
     dup_reason: str | None = None
     dup_status: str = "disabled"
     dup_candidates: list[dict[str, Any]] = field(default_factory=list)
+    proposed_comment: str | None = None
+    draft_status: str = "none"
 
 
 def _usage_record(node: str, result: ChatResult) -> dict[str, Any]:
@@ -105,27 +119,16 @@ def prompt_sha256() -> str:
         Classification.model_json_schema(),
         MissingInfoCheck.model_json_schema(),
         PairJudgement.model_json_schema(),
+        DraftAsk.model_json_schema(),
     ]
     payload = (
         CLASSIFY_SYSTEM
         + MISSING_INFO_SYSTEM
         + CONFIRM_DUPLICATE_SYSTEM
+        + DRAFT_ASK_SYSTEM
         + json.dumps(schemas, sort_keys=True)
     )
     return hashlib.sha256(payload.encode()).hexdigest()
-
-
-_QUOTE_CHARS = "`'\" "
-
-
-def _norm(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip(_QUOTE_CHARS).lower()
-
-
-def quoted_in(detail: str, text: str) -> bool:
-    """Is the model's shared detail really in this text? Case and whitespace don't count."""
-    detail = _norm(detail)
-    return bool(detail) and detail in _norm(text)
 
 
 def decide_duplicate(candidates: list[dict[str, Any]]) -> dict[str, Any]:
@@ -159,9 +162,19 @@ def build_graph(
     dup_k: int = DUP_K,
     confirm_thinking: bool = False,
     dups_only: bool = False,
+    review: bool = False,
+    actions_db: str | Path | None = None,
+    checkpointer=None,
 ):
     """`dups_only` stops after the duplicate decision: the duplicate-pair eval scores nothing else,
-    and labelling those issues cost ~25% of a run's tokens for answers nobody read."""
+    and labelling those issues cost ~25% of a run's tokens for answers nobody read.
+
+    `review` adds the human gate and the apply step (the served graph). Evals leave it off: a
+    pause needs a person, and an eval run has none (ADR 0012). It needs a checkpointer, since the
+    paused state must outlive the request, and the db that holds the actions table.
+    """
+    if review and (checkpointer is None or actions_db is None):
+        raise ValueError("review=True needs a checkpointer and actions_db")
 
     def guard(state: TriageState, llm_node: str) -> str:
         """Every edge into an llm node goes through here: over budget means stop, not call."""
@@ -302,6 +315,79 @@ def build_graph(
             missing = False
         return {"missing_info": missing, "route": route, "route_reason": reason}
 
+    def draft_reply(state: TriageState) -> dict:
+        """Code writes the reply; the model may add one sentence that makes the missing-info ask
+        specific to this report."""
+        if not actions.needs_comment(state):
+            return {"proposed_comment": None, "draft_status": "none"}
+        missing = [actions.MISSING_ITEMS[i] for i in actions.missing_items(state)]
+        if not missing:
+            # duplicate only: the template already asks how it differs, and the first real draft
+            # showed the model's sentence just repeating that question
+            return {
+                "proposed_comment": actions.build_comment(state, None),
+                "draft_status": "template_only",
+            }
+        if tokens_used(state) >= token_budget:
+            # the template alone is a complete reply, so over budget drops the sentence, not the run
+            return {
+                "proposed_comment": actions.build_comment(state, None),
+                "draft_status": "ask_skipped_budget",
+            }
+        messages = [
+            {"role": "system", "content": DRAFT_ASK_SYSTEM},
+            draft_message(state["title"], state["body"], missing),
+        ]
+        try:
+            pred, result = chat_structured(
+                messages, DraftAsk, max_tokens=DRAFT_MAX_TOKENS, client=client
+            )
+        except APIError:
+            # the sentence is optional: losing it beats losing a run that already did the
+            # judging (an incomplete run can't be resumed from the api)
+            return {
+                "proposed_comment": actions.build_comment(state, None),
+                "draft_status": "ask_failed",
+            }
+        if pred is None:
+            ask, status = None, "ask_invalid"
+        else:
+            ask = actions.clean_ask(pred.ask, state.get("duplicate_of"))
+            status = "with_ask" if ask else "ask_dropped"
+        return {
+            "proposed_comment": actions.build_comment(state, ask),
+            "draft_status": status,
+            "usages": [_usage_record(DRAFT, result)],
+        }
+
+    def human_review(state: TriageState) -> dict:
+        # interrupt() is the first line on purpose: on resume this node runs again from the top,
+        # so anything above it would run twice
+        answer = interrupt(actions.make_proposal(state))
+        return {"decision": Decision.model_validate(answer).model_dump()}
+
+    def apply_actions(state: TriageState) -> dict:
+        # its own node, so a crash here re-runs only this, and the unique key makes that harmless
+        conn = store.connect(actions_db)
+        try:
+            applied = actions.apply_decision(
+                conn,
+                repo=state["repo"],
+                issue=state.get("number"),
+                run_id=state["run_id"],
+                proposal=actions.make_proposal(state),
+                decision=Decision.model_validate(state["decision"]),
+            )
+        finally:
+            conn.close()
+        return {"applied": applied}
+
+    def after_finalize(state: TriageState) -> str:
+        return END if dups_only else DRAFT
+
+    def after_draft(state: TriageState) -> str:
+        return REVIEW if review else END
+
     def after_dups(state: TriageState) -> str:
         return FINALIZE if dups_only else guard(state, CLASSIFY)
 
@@ -335,6 +421,10 @@ def build_graph(
     g.add_node(CHECK_MISSING, check_missing_info)
     g.add_node(BUDGET_STOP, budget_exceeded)
     g.add_node(FINALIZE, finalize)
+    g.add_node(DRAFT, draft_reply)
+    if review:
+        g.add_node(REVIEW, human_review)
+        g.add_node(APPLY, apply_actions)
     g.add_edge(START, PREPARE)
     g.add_edge(PREPARE, FIND_DUPS)
     g.add_conditional_edges(FIND_DUPS, after_find, [CONFIRM_DUP, CLASSIFY, BUDGET_STOP, FINALIZE])
@@ -347,8 +437,12 @@ def build_graph(
     g.add_conditional_edges(CHECK_VERSION, after_version, [CHECK_MISSING, BUDGET_STOP])
     g.add_edge(CHECK_MISSING, FINALIZE)
     g.add_edge(BUDGET_STOP, FINALIZE)
-    g.add_edge(FINALIZE, END)
-    return g.compile()
+    g.add_conditional_edges(FINALIZE, after_finalize, [DRAFT, END])
+    g.add_conditional_edges(DRAFT, after_draft, [REVIEW, END] if review else [END])
+    if review:
+        g.add_edge(REVIEW, APPLY)
+        g.add_edge(APPLY, END)
+    return g.compile(checkpointer=checkpointer)
 
 
 def triage(
@@ -386,4 +480,6 @@ def triage(
         dup_candidates=[
             {k: c.get(k) for k in CANDIDATE_FIELDS} for c in final.get("dup_candidates", [])
         ],
+        proposed_comment=final.get("proposed_comment"),
+        draft_status=final.get("draft_status", "none"),
     )

@@ -89,6 +89,27 @@ CREATE TABLE IF NOT EXISTS snapshots (
     taken_at TEXT NOT NULL,
     n_issues INTEGER NOT NULL
 );
+-- approved writes (M4). this table is the only place the agent "writes"; never github
+CREATE TABLE IF NOT EXISTS actions (
+    id INTEGER PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,  -- sha256(issue, action, payload): same write, one row
+    repo TEXT NOT NULL,
+    issue INTEGER,                          -- null for a run on pasted text
+    action TEXT NOT NULL CHECK (action IN ('label', 'comment')),
+    payload TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('agent', 'edited')),
+    draft TEXT,                             -- the agent's proposal, if the reviewer edited it
+    applied_at TEXT NOT NULL
+);
+-- served triage runs; their state lives in the checkpoint db under thread_id = run_id
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY,
+    repo TEXT NOT NULL,
+    issue INTEGER,
+    title TEXT NOT NULL,
+    started_at TEXT NOT NULL
+);
 """
 
 
@@ -122,10 +143,10 @@ def now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def connect(path: str | Path) -> sqlite3.Connection:
+def connect(path: str | Path, *, check_same_thread: bool = True) -> sqlite3.Connection:
     if str(path) != ":memory:":
         Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     _migrate_labels(conn)
     conn.executescript(SCHEMA)
@@ -441,3 +462,65 @@ def duplicate_source_rank(conn: sqlite3.Connection, repo: str, number: int) -> i
         "SELECT source FROM duplicates WHERE repo=? AND number=?", (repo, number)
     ).fetchone()
     return SOURCE_RANK[row["source"]] if row else len(SOURCE_RANK)
+
+
+@dataclass(frozen=True)
+class ActionRow:
+    idempotency_key: str
+    repo: str
+    issue: int | None
+    action: str
+    payload: str
+    run_id: str
+    source: str
+    draft: str | None = None
+
+
+def insert_action(conn: sqlite3.Connection, row: ActionRow) -> bool:
+    """True if written; False if a row with that key already exists (the write already happened)."""
+    cur = conn.execute(
+        """INSERT OR IGNORE INTO actions
+        (idempotency_key, repo, issue, action, payload, run_id, source, draft, applied_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            row.idempotency_key,
+            row.repo,
+            row.issue,
+            row.action,
+            row.payload,
+            row.run_id,
+            row.source,
+            row.draft,
+            now_iso(),
+        ),
+    )
+    conn.commit()
+    return cur.rowcount == 1
+
+
+def actions_for_issue(conn: sqlite3.Connection, repo: str, issue: int | None) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM actions WHERE repo=? AND issue IS ? ORDER BY id", (repo, issue)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_run(
+    conn: sqlite3.Connection, run_id: str, repo: str, issue: int | None, title: str
+) -> None:
+    conn.execute(
+        "INSERT INTO runs (run_id, repo, issue, title, started_at) VALUES (?, ?, ?, ?, ?)",
+        (run_id, repo, issue, title, now_iso()),
+    )
+    conn.commit()
+
+
+def get_run(conn: sqlite3.Connection, run_id: str) -> dict | None:
+    row = conn.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def all_runs(conn: sqlite3.Connection) -> list[dict]:
+    # rowid breaks ties between runs started in the same second
+    rows = conn.execute("SELECT * FROM runs ORDER BY started_at, rowid").fetchall()
+    return [dict(r) for r in rows]
