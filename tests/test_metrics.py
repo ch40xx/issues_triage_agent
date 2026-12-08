@@ -1,0 +1,43 @@
+import pytest
+
+from triage_agent.evals import metrics
+
+CLASSES = ("bug", "feature", "docs", "other")
+
+
+def test_accuracy_and_macro_f1():
+    y_true = ["bug", "bug", "feature", "docs"]
+    y_pred = ["bug", "feature", "feature", "docs"]
+    assert metrics.accuracy(y_true, y_pred) == 0.75
+    # bug: p=1 r=.5 f1=2/3; feature: p=.5 r=1 f1=2/3; docs: 1; "other" absent -> not averaged
+    assert metrics.macro_f1(y_true, y_pred, CLASSES) == pytest.approx((2 / 3 + 2 / 3 + 1) / 3)
+
+
+def test_parse_fail_counts_as_wrong_and_shows_in_confusion():
+    y_true, y_pred = ["bug", "docs"], ["bug", metrics.PARSE_FAIL]
+    assert metrics.accuracy(y_true, y_pred) == 0.5
+    table = metrics.confusion(y_true, y_pred, CLASSES)
+    assert table["docs"][metrics.PARSE_FAIL] == 1
+    assert table["bug"]["bug"] == 1
+
+
+def test_binary():
+    got = metrics.binary([True, True, False, False], [True, False, True, False])
+    assert got == {"accuracy": 0.5, "precision": 0.5, "recall": 0.5, "n": 4, "positives": 2}
+
+
+def test_bootstrap_is_deterministic_and_brackets_the_point_estimate():
+    pairs = [("bug", "bug")] * 70 + [("bug", "docs")] * 30
+
+    def acc(sample):
+        return sum(t == p for t, p in sample) / len(sample)
+
+    lo, hi = metrics.bootstrap_ci(pairs, acc)
+    assert (lo, hi) == metrics.bootstrap_ci(pairs, acc)
+    assert lo < 0.7 < hi
+
+
+def test_percentile():
+    values = list(range(1, 101))
+    assert metrics.percentile(values, 50) == 50
+    assert metrics.percentile(values, 95) == 95

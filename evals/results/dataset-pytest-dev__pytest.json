@@ -1,0 +1,54 @@
+{
+ "kind": "dataset",
+ "repo": "pytest-dev/pytest",
+ "snapshot": "2026-12-08T08:03:46+00:00",
+ "label_map_sha256": "0cf5a560fbbaf21ecf86918e4ac41e8f886662c85e385d762d63bffc63d8206c",
+ "issues_fetched": 1348,
+ "created_range": [
+  "2023-01-04T02:02:20Z",
+  "2026-12-08T00:55:33Z"
+ ],
+ "exclusion_reasons": {
+  "open": 302,
+  "no_type": 647,
+  "ok": 260,
+  "maintainer_author": 125,
+  "conflict": 13,
+  "author_or_bot_labeled": 1
+ },
+ "eligible": 260,
+ "splits": {
+  "holdout": {
+   "n": 100,
+   "created_range": [
+    "2024-06-28T05:36:30Z",
+    "2026-11-08T23:30:09Z"
+   ],
+   "classes": {
+    "feature": 19,
+    "bug": 44,
+    "docs": 20,
+    "other": 17
+   }
+  },
+  "dev": {
+   "n": 160,
+   "created_range": [
+    "2023-01-04T02:02:20Z",
+    "2024-06-20T14:12:32Z"
+   ],
+   "classes": {
+    "bug": 65,
+    "docs": 22,
+    "feature": 43,
+    "other": 30
+   }
+  }
+ },
+ "closed_as_duplicate": {
+  "comment": 1,
+  "graphql": 31,
+  "none": 3
+ },
+ "duplicate_pairs_resolvable": 18
+}

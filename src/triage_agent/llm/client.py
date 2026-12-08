@@ -3,10 +3,11 @@
 import json
 import logging
 import time
+from typing import Any
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from triage_agent.config import PRICES_PER_1M, Settings, get_settings
 
@@ -56,6 +57,7 @@ def chat(
     max_tokens: int = 512,
     temperature: float = 0.0,
     thinking: bool = False,
+    response_format: dict[str, Any] | None = None,
     client: OpenAI | None = None,
 ) -> ChatResult:
     settings = get_settings()
@@ -66,6 +68,8 @@ def chat(
     if not thinking:
         # qwen3.5 thinks by default and can burn the whole max_tokens on it, returning ""
         kwargs["reasoning_effort"] = "none"
+    if response_format is not None:
+        kwargs["response_format"] = response_format
 
     start = time.perf_counter()
     try:
@@ -118,3 +122,33 @@ def chat(
         )
 
     return ChatResult(text=text, finish_reason=choice.finish_reason, usage=usage)
+
+
+def chat_structured[T: BaseModel](
+    messages: list[ChatCompletionMessageParam],
+    schema: type[T],
+    **kwargs: Any,
+) -> tuple[T | None, ChatResult]:
+    """Constrain output to `schema`. None means the reply didn't validate; callers count that."""
+    response_format = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": schema.__name__,
+            "schema": schema.model_json_schema(),
+            "strict": True,
+        },
+    }
+    result = chat(messages, response_format=response_format, **kwargs)
+    try:
+        return schema.model_validate_json(result.text), result
+    except ValidationError:
+        logger.warning(
+            json.dumps(
+                {
+                    "event": "llm_parse_failed",
+                    "model": result.usage.model,
+                    "text": result.text[:200],
+                }
+            )
+        )
+        return None, result

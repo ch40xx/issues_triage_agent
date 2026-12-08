@@ -1,0 +1,187 @@
+import pytest
+
+from tests.test_llm_client import FakeCompletions, fake_client, make_response
+from triage_agent import baseline
+from triage_agent.data import store
+from triage_agent.data.label_missing import audit_sample, import_labels, label_loop, queue
+from triage_agent.evals import metrics
+from triage_agent.evals.run_baseline import evaluate, holdout_blockers, unlabeled_bugs
+from triage_agent.llm.client import ChatResult, Usage
+from triage_agent.text import TRUNCATION_MARKER, clean_body
+
+REPO = "pytest-dev/pytest"
+
+
+def test_clean_body_strips_template_comments_and_truncates():
+    body = "<!-- fill this in -->\r\nreal text\n\n\n\n\nmore"
+    assert clean_body(body) == "real text\n\nmore"
+    long = clean_body("x" * 100, max_chars=10)
+    assert long == "x" * 10 + TRUNCATION_MARKER
+
+
+def test_predict_sends_json_schema_and_parses():
+    completions = FakeCompletions(make_response('{"label": "docs", "missing_info": false}'))
+    pred, _ = baseline.predict("Typo in docs", "the page says x", client=fake_client(completions))
+    assert pred == baseline.BaselinePrediction(label="docs", missing_info=False)
+    fmt = completions.calls[0]["response_format"]
+    assert fmt["type"] == "json_schema"
+    assert fmt["json_schema"]["schema"]["properties"]["label"]["enum"] == [
+        "bug",
+        "feature",
+        "docs",
+        "other",
+    ]
+
+
+def test_predict_returns_none_on_invalid_output():
+    completions = FakeCompletions(make_response('{"label": "enhancement"}'))
+    pred, result = baseline.predict("t", "b", client=fake_client(completions))
+    assert pred is None
+    assert result.text == '{"label": "enhancement"}'
+
+
+def test_prompt_hash_is_stable():
+    assert baseline.prompt_sha256() == baseline.prompt_sha256()
+
+
+def _usage() -> Usage:
+    return Usage(
+        model="m",
+        prompt_tokens=10,
+        completion_tokens=5,
+        reasoning_tokens=None,
+        reasoning_chars=0,
+        latency_ms=100.0,
+        est_cost_usd=0.0,
+    )
+
+
+def test_evaluate_counts_parse_failures_and_missing_info():
+    conn = store.connect(":memory:")
+    for n in (1, 2, 3):
+        store.upsert_issue(
+            conn,
+            store.Issue(
+                REPO, n, f"t{n}", "b", "closed", None, "2026", None, "a", "User", "NONE", (), None
+            ),
+        )
+    store.set_missing_info(conn, REPO, 1, True)
+    store.set_missing_info(conn, REPO, 1, False, source="claude-x")
+    store.set_missing_info(conn, REPO, 3, True, source="claude-x")
+    examples = [
+        {"number": 1, "label": "bug"},
+        {"number": 2, "label": "docs"},
+        {"number": 3, "label": "bug"},
+    ]
+    canned = {
+        "t1": baseline.BaselinePrediction(label="bug", missing_info=True),
+        "t2": None,
+        "t3": baseline.BaselinePrediction(label="bug", missing_info=False),
+    }
+
+    def fake_predict(title, body):
+        return canned[title], ChatResult(text="", finish_reason="stop", usage=_usage())
+
+    out = evaluate(conn, REPO, examples, ("bug", "feature", "docs", "other"), fake_predict)
+    m = out["metrics"]
+    assert m["label"]["parse_failures"] == 1
+    assert m["label"]["accuracy"] == 2 / 3
+    assert m["label"]["confusion"]["docs"][metrics.PARSE_FAIL] == 1
+    # issue 1: human label wins over claude; issue 3: claude label (pred False -> wrong)
+    mi = m["missing_info"]
+    assert mi["n"] == 2 and mi["accuracy"] == 0.5
+    assert mi["label_sources"] == {"human": 1, "claude-x": 1}
+    assert mi["labeller_agreement"]["claude-x"] == {
+        "n": 1,
+        "agree": 0,
+        "rate": 0.0,
+        "disagreements": [1],
+    }
+    assert m["usage"]["model_seconds_total"] == 0.3
+    assert unlabeled_bugs(examples, {1: True}) == [3]
+
+
+def test_label_queue_puts_holdout_first_and_skips_done():
+    split = {
+        "holdout": [{"number": 10, "label": "bug"}, {"number": 11, "label": "docs"}],
+        "dev": [{"number": 1, "label": "bug"}, {"number": 2, "label": "bug"}],
+    }
+    assert queue(split, {}, dev_quota=1) == [10, 1]
+    assert queue(split, {10: True}, dev_quota=5) == [1, 2]
+
+
+def test_label_loop_saves_answers_and_quits():
+    conn = store.connect(":memory:")
+    for n in (1, 2, 3):
+        store.upsert_issue(
+            conn,
+            store.Issue(
+                REPO, n, "t", "b", "closed", None, "2026", None, "a", "User", "NONE", (), None
+            ),
+        )
+    answers = iter(["maybe", "y", "s", "q"])
+    done = label_loop(conn, REPO, [1, 2, 3], ask=lambda _: next(answers), show=lambda _: None)
+    assert done == 1
+    assert store.missing_info_labels(conn, REPO) == {1: (True, "human")}
+    assert store.skipped(conn, REPO) == {2}
+
+
+def test_audit_sample_is_fixed_and_from_holdout_bugs():
+    split = {"holdout": [{"number": n, "label": "bug"} for n in range(50)], "dev": []}
+    split["holdout"].append({"number": 99, "label": "docs"})
+    first = audit_sample(split, size=20)
+    assert first == audit_sample(split, size=20)
+    assert len(first) == 20 and 99 not in first
+
+
+def test_import_rejects_unknown_issues_and_human_source(tmp_path):
+    conn = store.connect(":memory:")
+    path = tmp_path / "labels.jsonl"
+    path.write_text('{"number": 5, "missing": true, "reason": "no versions"}\n')
+    with pytest.raises(ValueError):
+        import_labels(conn, REPO, path, "human", {5})
+    with pytest.raises(ValueError):
+        import_labels(conn, REPO, path, "claude-x", {6})
+    assert import_labels(conn, REPO, path, "claude-x", {5}) == 1
+    assert store.labels_by_source(conn, REPO) == {"claude-x": {5: True}}
+
+
+def test_migration_keeps_old_labels_as_human(tmp_path):
+    import sqlite3
+
+    db = tmp_path / "old.sqlite"
+    old = sqlite3.connect(db)
+    old.execute(
+        "CREATE TABLE missing_info_labels (repo TEXT, number INTEGER, missing INTEGER, "
+        "labeled_at TEXT, PRIMARY KEY (repo, number))"
+    )
+    old.execute("INSERT INTO missing_info_labels VALUES (?, 7, 1, 'now')", (REPO,))
+    old.commit()
+    old.close()
+    conn = store.connect(db)
+    # migrated rows were made under rubric v1, so they don't count toward the current rubric
+    assert store.labels_by_source(conn, REPO, rubric="v1") == {"human": {7: True}}
+    assert store.labels_by_source(conn, REPO) == {}
+
+
+def test_labels_are_scoped_to_rubric_version():
+    conn = store.connect(":memory:")
+    store.set_missing_info(conn, REPO, 1, True, rubric="v1")
+    store.set_missing_info(conn, REPO, 1, False, rubric="v2")
+    assert store.missing_info_labels(conn, REPO, rubric="v1") == {1: (True, "human")}
+    assert store.missing_info_labels(conn, REPO, rubric="v2") == {1: (False, "human")}
+
+
+def test_holdout_blocked_until_labelled_and_audited():
+    conn = store.connect(":memory:")
+    split = {"holdout": [{"number": n, "label": "bug"} for n in range(3)], "dev": []}
+    assert len(holdout_blockers(conn, REPO, split)) == 2
+    for n in range(3):
+        store.set_missing_info(conn, REPO, n, True, source="claude-x")
+    assert len(holdout_blockers(conn, REPO, split)) == 1
+    store.set_missing_info(conn, REPO, 0, True)
+    store.set_missing_info(conn, REPO, 1, True)
+    assert len(holdout_blockers(conn, REPO, split)) == 1
+    # an explicit skip counts as handled, so the audit can finish
+    store.add_skip(conn, REPO, 2)
+    assert holdout_blockers(conn, REPO, split) == []

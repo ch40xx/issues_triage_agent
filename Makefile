@@ -1,6 +1,8 @@
-.PHONY: install lint fmt test smoke run docker-build docker-run
+.PHONY: install lint fmt test smoke run docker-build docker-run fetch split label label-audit eval eval-dev
 
 IMAGE := triage-agent
+# load .env only if it exists; uv errors on a missing --env-file
+ENV_FILE := $(if $(wildcard .env),--env-file .env,)
 
 install:
 	uv sync --locked
@@ -30,3 +32,24 @@ docker-build:
 # host.docker.internal route gets dropped by ufw here (see docs/learnings/m0-scaffold.md)
 docker-run:
 	docker run --rm --network host $(IMAGE)
+
+# m1 data pipeline: fetch -> split -> label (by hand) -> eval
+fetch:
+	uv run $(ENV_FILE) python -m triage_agent.data.fetch
+
+split:
+	uv run python -m triage_agent.data.split
+
+label:
+	uv run python -m triage_agent.data.label_missing
+
+# 20 fixed holdout bugs, labelled blind by a human to check the model labeller
+label-audit:
+	uv run python -m triage_agent.data.label_missing --audit
+
+eval-dev:
+	uv run $(ENV_FILE) python -m triage_agent.evals.run_baseline --split dev
+
+# refuses to run until every holdout bug has a missing-info hand label
+eval:
+	uv run $(ENV_FILE) python -m triage_agent.evals.run_baseline --split holdout
