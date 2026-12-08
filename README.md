@@ -5,7 +5,8 @@ label, flags missing reproduction info, suggests likely duplicates and drafts a 
 every write. It is evaluated against maintainer labels on a held-out set of real issues and compared with a
 single-prompt baseline.
 
-**Status:** Milestone 1 (data + baseline) is done. The agent itself (M2+) isn't built yet.
+**Status:** Milestone 2 (graph core) is done: classification and missing-info detection. Duplicates (M3) and
+human approval with drafting (M4) come next. The agent hasn't been run on the holdout yet; that's M5.
 
 ## Dataset
 
@@ -35,6 +36,35 @@ Source: [`evals/results/baseline-holdout-20261208T101026.json`](evals/results/ba
 
 This is the bar the agent has to clear, by enough to justify its extra calls.
 
+## Agent (M2): a LangGraph state machine
+
+```
+prepare → classify ─┬─(bug)→ check_version (regex) → check_missing_info (LLM) → finalize
+                    └─(other / needs_human)───────────────────────────────────→ finalize
+```
+There's one LLM judgement per node. The pytest version is checked by code, not the model. Unclear issues,
+invalid outputs and the step limit all route the issue to a human. See
+[ADR 0008](docs/adr/0008-graph-shape.md).
+
+**Dev set (n = 160), both systems run in the same session.** These are iteration numbers, not the final
+result: the prompts were tuned on this set, for 2 rounds out of a budget of 3. Sources:
+[`baseline-dev-20261208T102031.json`](evals/results/baseline-dev-20261208T102031.json) and
+[`agent-dev-20261208T102710.json`](evals/results/agent-dev-20261208T102710.json).
+
+| Metric | Baseline | Agent |
+|---|---|---|
+| Label macro-F1 (95% CI) | 0.65 (0.58–0.72) | 0.68 (0.60–0.75) |
+| Label accuracy | 0.73 | 0.72 |
+| `other` recall | 0.13 | 0.30 |
+| `bug` recall | 0.97 | 0.86 |
+| Missing-info accuracy / precision / recall (30 bugs, 8 missing) | 0.77 / 0.60 / 0.38 | 0.83 / 0.71 / 0.62 |
+| Routed to a human | 0 | 1 |
+| LLM calls / prompt tokens per issue | 1.00 / 904 | 1.48 / 1,427 |
+| Latency p50 / p95 | 0.76 s / 1.23 s | 1.21 s / 2.55 s |
+
+The label confidence intervals overlap, so the label gain isn't established yet. The missing-info gain rests on
+only 8 positive examples. Both need the holdout run in M5.
+
 ## Run it
 
 Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) with `qwen3.5:9b` pulled.
@@ -50,7 +80,7 @@ make docker-build && make docker-run
 make fetch         # issues -> data/triage.sqlite
 make split         # temporal split -> evals/splits/, stats -> evals/results/
 make label-audit   # blind human labels on the 20-issue audit sample
-make eval-dev      # baseline on dev; `make eval` for holdout (needs labels + audit)
+make eval-dev      # agent on dev (SYSTEM=baseline for the baseline); `make eval` = holdout
 ```
 
 Configuration is through environment variables; see `.env.example`.
