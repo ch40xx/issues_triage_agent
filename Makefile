@@ -1,4 +1,4 @@
-.PHONY: install lint fmt test smoke run docker-build docker-run fetch fetch-corpus split label label-audit eval eval-dev
+.PHONY: install lint fmt test smoke run docker-build docker-run fetch fetch-corpus split label label-audit eval eval-dev index eval-retrieval
 
 IMAGE := triage-agent
 # load .env only if it exists; uv errors on a missing --env-file
@@ -60,3 +60,10 @@ eval-dev:
 # refuses to run until holdout labels and the human audit exist
 eval:
 	uv run $(ENV_FILE) python -m triage_agent.evals.run_eval --system $(SYSTEM) --split holdout
+
+# m3: embedding + keyword indexes over the corpus, then retrieval-only metrics on dev pairs
+index:
+	uv run python -m triage_agent.dups.index $(if $(RECIPES),$(foreach r,$(RECIPES),--recipe $(r)),)
+
+eval-retrieval:
+	uv run python -m triage_agent.evals.retrieval --split dev

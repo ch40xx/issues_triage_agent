@@ -6,7 +6,7 @@ import pytest
 from openai.types.chat import ChatCompletion
 
 from triage_agent import config
-from triage_agent.llm.client import chat, estimate_cost
+from triage_agent.llm.client import chat, embed, estimate_cost
 
 
 def make_response(
@@ -119,3 +119,38 @@ def test_failure_is_logged_and_reraised(caplog):
     with pytest.raises(TimeoutError):
         chat(MSGS, client=fake_client(FakeCompletions(exc=TimeoutError())))
     assert json_lines(caplog)[-1]["event"] == "llm_call_failed"
+
+
+class FakeEmbeddings:
+    def __init__(self, response):
+        self.response = response
+        self.calls: list[dict] = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.response
+
+
+def test_embed_orders_by_index_and_logs_usage(caplog):
+    from openai.types import CreateEmbeddingResponse
+
+    response = CreateEmbeddingResponse.model_validate(
+        {
+            "object": "list",
+            "model": "nomic-embed-text",
+            "data": [
+                {"object": "embedding", "index": 1, "embedding": [0.0, 1.0]},
+                {"object": "embedding", "index": 0, "embedding": [1.0, 0.0]},
+            ],
+            "usage": {"prompt_tokens": 7, "total_tokens": 7},
+        }
+    )
+    fake = FakeEmbeddings(response)
+    client = SimpleNamespace(embeddings=fake)
+    with caplog.at_level(logging.INFO, logger="triage_agent.llm"):
+        result = embed(["a", "b"], model="nomic-embed-text", client=client)
+    assert result.vectors == [[1.0, 0.0], [0.0, 1.0]]
+    assert result.usage.prompt_tokens == 7 and result.usage.est_cost_usd == 0.0
+    assert fake.calls[0]["input"] == ["a", "b"]
+    logged = json.loads(caplog.records[-1].message)
+    assert logged["event"] == "embed_call" and logged["n_inputs"] == 2

@@ -32,6 +32,11 @@ class ChatResult(BaseModel):
     usage: Usage
 
 
+class EmbedResult(BaseModel):
+    vectors: list[list[float]]
+    usage: Usage
+
+
 def estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float | None:
     price = PRICES_PER_1M.get(model)
     if price is None:
@@ -47,6 +52,20 @@ def make_client(settings: Settings) -> OpenAI:
         api_key=settings.llm_api_key,
         timeout=settings.llm_timeout_s,
         max_retries=settings.llm_max_retries,
+    )
+
+
+def _log_failure(event: str, model: str, start: float, exc: Exception) -> None:
+    latency_ms = (time.perf_counter() - start) * 1000
+    logger.error(
+        json.dumps(
+            {
+                "event": event,
+                "model": model,
+                "latency_ms": round(latency_ms, 1),
+                "error": type(exc).__name__,
+            }
+        )
     )
 
 
@@ -81,17 +100,7 @@ def chat(
             **kwargs,
         )
     except Exception as exc:
-        latency_ms = (time.perf_counter() - start) * 1000
-        logger.error(
-            json.dumps(
-                {
-                    "event": "llm_call_failed",
-                    "model": model,
-                    "latency_ms": round(latency_ms, 1),
-                    "error": type(exc).__name__,
-                }
-            )
-        )
+        _log_failure("llm_call_failed", model, start, exc)
         raise
     latency_ms = (time.perf_counter() - start) * 1000
 
@@ -152,3 +161,35 @@ def chat_structured[T: BaseModel](
             )
         )
         return None, result
+
+
+def embed(
+    texts: list[str], *, model: str | None = None, client: OpenAI | None = None
+) -> EmbedResult:
+    """Embed a batch of texts. Logged like chat calls so index builds show up in token totals."""
+    settings = get_settings()
+    model = model or settings.embed_model
+    client = client or make_client(settings)
+
+    start = time.perf_counter()
+    try:
+        resp = client.embeddings.create(model=model, input=texts)
+    except Exception as exc:
+        _log_failure("embed_call_failed", model, start, exc)
+        raise
+    latency_ms = (time.perf_counter() - start) * 1000
+
+    prompt_tokens = resp.usage.prompt_tokens if resp.usage else 0
+    usage = Usage(
+        model=model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=0,
+        reasoning_tokens=None,
+        reasoning_chars=0,
+        latency_ms=round(latency_ms, 1),
+        est_cost_usd=estimate_cost(model, prompt_tokens, 0),
+    )
+    logger.info(json.dumps({"event": "embed_call", "n_inputs": len(texts), **usage.model_dump()}))
+    # the api returns an index per input; don't trust the list order
+    vectors = [d.embedding for d in sorted(resp.data, key=lambda d: d.index)]
+    return EmbedResult(vectors=vectors, usage=usage)

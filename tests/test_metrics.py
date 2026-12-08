@@ -41,3 +41,19 @@ def test_percentile():
     values = list(range(1, 101))
     assert metrics.percentile(values, 50) == 50
     assert metrics.percentile(values, 95) == 95
+
+
+def test_rank_metrics_hits_and_mrr():
+    from triage_agent.evals.metrics import rank_metrics
+
+    m = rank_metrics([1, 2, None, 4], ks=(1, 3))
+    assert m["hit@1"] == 0.25 and m["hit@3"] == 0.5
+    assert m["mrr"] == (1 + 0.5 + 0.25) / 4
+
+
+def test_mentions_original_catches_refs_and_links_only():
+    from triage_agent.evals.retrieval import mentions_original
+
+    assert mentions_original("t", "see #123", 123)
+    assert mentions_original("t", "github.com/o/r/issues/123", 123)
+    assert not mentions_original("t", "see #1234", 123)

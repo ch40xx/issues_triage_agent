@@ -7,7 +7,6 @@ uv run python -m triage_agent.evals.run_eval --system agent --split dev --limit 
 import argparse
 import json
 import sqlite3
-import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -16,18 +15,30 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
-
 from triage_agent import baseline, rubric
 from triage_agent.config import get_settings
 from triage_agent.data import store
 from triage_agent.data.label_missing import audit_sample
 from triage_agent.data.labels import load_label_map
 from triage_agent.data.split import load_split, split_path
+from triage_agent.dups.index import DEFAULT_RECIPE
+from triage_agent.dups.search import EmbeddingRetriever
 from triage_agent.evals import metrics
+from triage_agent.evals.meta import git_state, model_digest
+from triage_agent.evals.retrieval import eval_pairs
 from triage_agent.graph import build as agent
 
 RESULTS_DIR = Path("evals/results")
+
+
+@dataclass(frozen=True)
+class IssueIn:
+    """What a system sees: the issue as opened, plus when (duplicate search looks only back)."""
+
+    number: int
+    title: str
+    body: str
+    created_at: str
 
 
 @dataclass(frozen=True)
@@ -38,32 +49,55 @@ class Prediction:
     missing_info: bool | None
     route: str = "auto"
     usages: list[dict[str, Any]] = field(default_factory=list)
+    route_reason: str = ""
+    duplicate_of: int | None = None
+    dup_status: str = "disabled"
+    dup_candidates: list[int] = field(default_factory=list)
 
 
-PredictFn = Callable[[str, str], Prediction]
+PredictFn = Callable[[IssueIn], Prediction]
 
 
-def baseline_predict(title: str, body: str) -> Prediction:
-    pred, result = baseline.predict(title, body)
+def baseline_predict(issue: IssueIn) -> Prediction:
+    pred, result = baseline.predict(issue.title, issue.body)
     usage = {"node": "baseline", **result.usage.model_dump()}
     if pred is None:
         return Prediction(None, None, "auto", [usage])
     return Prediction(pred.label, pred.missing_info, "auto", [usage])
 
 
-def make_agent_predict() -> PredictFn:
-    graph = agent.build_graph()  # compile once, reuse for every issue
+def make_agent_predict(
+    conn: sqlite3.Connection, repo: str, *, dup_threshold: float = agent.DUP_THRESHOLD
+) -> PredictFn:
+    retriever = EmbeddingRetriever(conn, repo, DEFAULT_RECIPE, get_settings().embed_model)
+    # compile once, reuse for every issue
+    graph = agent.build_graph(retriever=retriever, dup_threshold=dup_threshold)
 
-    def predict(title: str, body: str) -> Prediction:
-        r = agent.triage(title, body, graph=graph)
-        return Prediction(r.label, r.missing_info, r.route, r.usages)
+    def predict(issue: IssueIn) -> Prediction:
+        r = agent.triage(
+            issue.title,
+            issue.body,
+            created_at=issue.created_at,
+            number=issue.number,
+            graph=graph,
+        )
+        return Prediction(
+            r.label,
+            r.missing_info,
+            r.route,
+            r.usages,
+            r.route_reason,
+            r.duplicate_of,
+            r.dup_status,
+            [c["number"] for c in r.dup_candidates],
+        )
 
     return predict
 
 
-SYSTEMS: dict[str, tuple[Callable[[], PredictFn], Callable[[], str]]] = {
-    "baseline": (lambda: baseline_predict, baseline.prompt_sha256),
-    "agent": (make_agent_predict, agent.prompt_sha256),
+PROMPT_HASHES: dict[str, Callable[[], str]] = {
+    "baseline": baseline.prompt_sha256,
+    "agent": agent.prompt_sha256,
 }
 
 
@@ -88,31 +122,6 @@ def usage_by_node(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
             "latency_ms_p50": metrics.percentile([u["latency_ms"] for u in us], 50),
         }
         for node, us in nodes.items()
-    }
-
-
-def model_digest(model: str) -> str | None:
-    """Ollama-only: the digest pins the exact weights; a tag like qwen3.5:9b can be re-pulled."""
-    base = get_settings().llm_base_url.removesuffix("/").removesuffix("/v1")
-    try:
-        tags = httpx.get(f"{base}/api/tags", timeout=5).json()
-    except (httpx.HTTPError, ValueError):
-        return None
-    return next((m["digest"] for m in tags.get("models", []) if m["name"] == model), None)
-
-
-def git_state() -> dict[str, Any]:
-    def run(*cmd: str) -> str:
-        return subprocess.run(cmd, capture_output=True, text=True, check=False).stdout.strip()
-
-    # list the files, not just a flag: a dirty tree is only a problem if code changed
-    changed = [
-        line.split(maxsplit=1)[1] for line in run("git", "status", "--porcelain").splitlines()
-    ]
-    return {
-        "commit": run("git", "rev-parse", "HEAD"),
-        "dirty": bool(changed),
-        "dirty_files": changed,
     }
 
 
@@ -165,7 +174,7 @@ def evaluate(
         issue = store.get_issue(conn, repo, ex["number"])
         if issue is None:
             raise LookupError(f"issue {ex['number']} in split but not in the store")
-        pred = predict_fn(issue.title, issue.body)
+        pred = predict_fn(IssueIn(issue.number, issue.title, issue.body, issue.created_at))
         costs = [u["est_cost_usd"] for u in pred.usages]
         rows.append(
             {
@@ -180,6 +189,9 @@ def evaluate(
                 if ex["label"] == "bug" and ex["number"] in labels
                 else None,
                 "missing_pred": pred.missing_info,
+                "route_reason": pred.route_reason,
+                "duplicate_of": pred.duplicate_of,
+                "dup_status": pred.dup_status,
                 "llm_calls": len(pred.usages),
                 "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
                 "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),
@@ -249,18 +261,101 @@ def evaluate(
             "model_seconds_total": sum(latencies) / 1000,
             "est_cost_usd_total": None if None in costs else sum(costs),
             "by_node": usage_by_node(rows),
+            **run_token_summary(rows),
         },
     }
     return {"metrics": summary, "predictions": rows}
+
+
+def run_token_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per-run totals, which is what the run budget caps (ADR 0010)."""
+    per_run = [r["prompt_tokens"] + r["completion_tokens"] for r in rows]
+    return {
+        "run_tokens_p50": metrics.percentile(per_run, 50),
+        "run_tokens_p95": metrics.percentile(per_run, 95),
+        "run_tokens_max": max(per_run),
+        "budget_stops": sum(r.get("route_reason") == "token budget exceeded" for r in rows),
+    }
+
+
+def duplicate_metrics(pair_rows: list[dict], negative_rows: list[dict]) -> dict[str, Any]:
+    """Pairs have one right original; negatives are issues nobody marked as a duplicate."""
+    n = len(pair_rows)
+    retrieved = [r for r in pair_rows if r["original"] in r["candidates"]]
+    proposed = [r for r in pair_rows if r["duplicate_of"] is not None]
+    correct = [r for r in proposed if r["duplicate_of"] == r["original"]]
+    false_props = [r for r in negative_rows if r["duplicate_of"] is not None]
+    all_props = len(proposed) + len(false_props)
+    return {
+        "n_pairs": n,
+        "n_negatives": len(negative_rows),
+        "retrieved_in_candidates": len(retrieved) / n if n else None,
+        "recall": len(correct) / n if n else None,
+        # the judge on its own: of the pairs where the answer was on screen, how many it took
+        "confirm_recall_when_retrieved": len(correct) / len(retrieved) if retrieved else None,
+        "wrong_original_on_pairs": len(proposed) - len(correct),
+        "precision_on_pairs": len(correct) / len(proposed) if proposed else None,
+        "false_duplicate_rate": len(false_props) / len(negative_rows) if negative_rows else None,
+        # mixes two populations with a made-up base rate, so read it with the rates above
+        "precision_pooled": len(correct) / all_props if all_props else None,
+        "status_pairs": dict(Counter(r["dup_status"] for r in pair_rows)),
+        "status_negatives": dict(Counter(r["dup_status"] for r in negative_rows)),
+        "false_proposals": [(r["number"], r["duplicate_of"]) for r in false_props],
+    }
+
+
+def evaluate_duplicates(
+    conn: sqlite3.Connection,
+    repo: str,
+    split: str,
+    label_rows: list[dict[str, Any]],
+    predict_fn: PredictFn,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    pairs, leaky = eval_pairs(conn, repo, split)
+    pairs = pairs[:limit]
+    marked = {p["duplicate"] for p in pairs}
+    pair_rows = []
+    for p in pairs:
+        pred = predict_fn(IssueIn(p["duplicate"], p["title"], p["body"], p["created_at"]))
+        pair_rows.append(
+            {
+                "number": p["duplicate"],
+                "original": p["original"],
+                "source": p["source"],
+                "duplicate_of": pred.duplicate_of,
+                "dup_status": pred.dup_status,
+                "candidates": pred.dup_candidates,
+                "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
+                "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),
+                "route_reason": None,
+            }
+        )
+    # the label set doubles as negatives; a few of its issues may be unmarked duplicates
+    negatives = [r for r in label_rows if r["number"] not in marked]
+    return {
+        "metrics": {
+            **duplicate_metrics(pair_rows, negatives),
+            "excluded_body_mentions_original": leaky,
+        },
+        "pair_predictions": pair_rows,
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default="pytest-dev/pytest")
     parser.add_argument("--db", default="data/triage.sqlite")
-    parser.add_argument("--system", choices=sorted(SYSTEMS), default="agent")
+    parser.add_argument("--system", choices=sorted(PROMPT_HASHES), default="agent")
     parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument(
+        "--dup-threshold",
+        type=float,
+        default=agent.DUP_THRESHOLD,
+        help="best-candidate score needed for a confirm call; inf = never confirm (M2-equivalent)",
+    )
+    parser.add_argument("--skip-dups", action="store_true", help="label set only")
     parser.add_argument(
         "--allow-unlabeled",
         action="store_true",
@@ -283,8 +378,15 @@ def main() -> None:
     settings = get_settings()
     started = datetime.now(UTC)
     t0 = time.perf_counter()
-    make_predict, prompt_hash = SYSTEMS[args.system]
-    result = evaluate(conn, args.repo, examples, lm.classes, make_predict())
+    if args.system == "agent":
+        predict = make_agent_predict(conn, args.repo, dup_threshold=args.dup_threshold)
+    else:
+        predict = baseline_predict
+    result = evaluate(conn, args.repo, examples, lm.classes, predict)
+    if args.system == "agent" and not args.skip_dups:
+        result["duplicates"] = evaluate_duplicates(
+            conn, args.repo, args.split, result["predictions"], predict, args.limit
+        )
     doc = {
         "meta": {
             "kind": args.system,
@@ -294,11 +396,23 @@ def main() -> None:
             "snapshot": split_doc["snapshot"],
             "split_file": str(split_path(args.repo)),
             "label_map_sha256": lm.sha256,
-            "prompt_sha256": prompt_hash(),
+            "prompt_sha256": PROMPT_HASHES[args.system](),
             "model": settings.llm_model,
             "model_digest": model_digest(settings.llm_model),
             "temperature": 0.0,
             "thinking": False,
+            **(
+                {
+                    "embed_model": settings.embed_model,
+                    "embed_model_digest": model_digest(settings.embed_model),
+                    "embed_recipe": DEFAULT_RECIPE,
+                    "dup_k": agent.DUP_K,
+                    "dup_threshold": args.dup_threshold,
+                    "run_token_budget": agent.RUN_TOKEN_BUDGET,
+                }
+                if args.system == "agent"
+                else {}
+            ),
             "git": git_state(),
             "started_at": started.isoformat(timespec="seconds"),
             "duration_s": round(time.perf_counter() - t0, 1),
@@ -309,6 +423,8 @@ def main() -> None:
     out = RESULTS_DIR / f"{args.system}-{args.split}-{started:%Y%m%dT%H%M%S}.json"
     out.write_text(json.dumps(doc, indent=1) + "\n")
     print(json.dumps(doc["metrics"], indent=1))
+    if "duplicates" in doc:
+        print(json.dumps(doc["duplicates"]["metrics"], indent=1))
     print(f"wrote {out}")
 
 

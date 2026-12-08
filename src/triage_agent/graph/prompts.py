@@ -1,6 +1,7 @@
 """Agent prompts. Each is a static system prefix; issue text only ever goes in the user turn."""
 
 from triage_agent import rubric
+from triage_agent.text import clean_body
 
 # contrastive rules target the baseline's main confusion: questions and maintenance work
 # being called "bug" because they mention an error
@@ -42,5 +43,31 @@ reproduction on their own:
 Ignore versions; they are checked separately. Judge only the text. Reply with JSON only."""
 
 
+CONFIRM_DUPLICATE_SYSTEM = """\
+You check whether a new pytest issue is a duplicate of an earlier issue.
+
+You get the new issue and up to three earlier issues found by a similarity search. The search
+always returns something, so most of the time none of them is a real duplicate.
+
+A candidate is a duplicate only if it reports the same problem or asks for the same change, so
+that resolving it would resolve the new issue too. These are NOT enough on their own:
+- the same area of pytest (fixtures, warnings, assertion rewriting...),
+- the same error type or a similar traceback with a different cause,
+- a related request that would still leave the new issue's ask open.
+
+Give a one-sentence reason, then duplicate_of: the candidate's number, or null if none is a
+duplicate. Judge only the text. Reply with JSON only."""
+
+
 def issue_message(title: str, body: str) -> dict[str, str]:
     return {"role": "user", "content": f"Title: {title}\n\nBody:\n{body or '(empty)'}"}
+
+
+def duplicate_message(
+    title: str, body: str, candidates: list[dict], *, body_chars: int, excerpt_chars: int
+) -> dict[str, str]:
+    parts = [f"New issue\nTitle: {title}\n\nBody:\n{clean_body(body, body_chars) or '(empty)'}"]
+    for c in candidates:
+        excerpt = clean_body(c["body"], excerpt_chars) or "(empty)"
+        parts.append(f"Candidate #{c['number']}\nTitle: {c['title']}\n\n{excerpt}")
+    return {"role": "user", "content": "\n\n---\n\n".join(parts)}

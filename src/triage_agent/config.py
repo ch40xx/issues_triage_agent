@@ -6,6 +6,7 @@ from dataclasses import dataclass
 PRICES_PER_1M: dict[str, tuple[float, float]] = {
     "qwen3.5:9b": (0.0, 0.0),
     "gpt-oss:20b": (0.0, 0.0),
+    "nomic-embed-text": (0.0, 0.0),
 }
 
 
@@ -16,6 +17,7 @@ class Settings:
     llm_model: str
     llm_timeout_s: float
     llm_max_retries: int
+    embed_model: str
 
 
 def get_settings() -> Settings:
@@ -27,4 +29,5 @@ def get_settings() -> Settings:
         llm_model=os.getenv("LLM_MODEL", "qwen3.5:9b"),
         llm_timeout_s=float(os.getenv("LLM_TIMEOUT_S", "120")),
         llm_max_retries=int(os.getenv("LLM_MAX_RETRIES", "2")),
+        embed_model=os.getenv("EMBED_MODEL", "nomic-embed-text"),
     )

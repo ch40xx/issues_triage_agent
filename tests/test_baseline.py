@@ -87,8 +87,8 @@ def test_evaluate_counts_parse_failures_and_missing_info():
         "t3": Prediction("bug", False, "auto", [_usage()]),
     }
 
-    def fake_predict(title, body):
-        return canned[title]
+    def fake_predict(issue):
+        return canned[issue.title]
 
     out = evaluate(conn, REPO, examples, ("bug", "feature", "docs", "other"), fake_predict)
     m = out["metrics"]
@@ -119,7 +119,7 @@ def test_human_route_scores_as_wrong_and_is_reported():
         "t2": Prediction("docs", False, "auto", [_usage("classify")]),
     }
     out = evaluate(
-        conn, REPO, examples, ("bug", "feature", "docs", "other"), lambda t, b: canned[t]
+        conn, REPO, examples, ("bug", "feature", "docs", "other"), lambda issue: canned[issue.title]
     )
     m = out["metrics"]
     assert m["label"]["accuracy"] == 0.5
@@ -211,3 +211,34 @@ def test_holdout_blocked_until_labelled_and_audited():
     # an explicit skip counts as handled, so the audit can finish
     store.add_skip(conn, REPO, 2)
     assert holdout_blockers(conn, REPO, split) == []
+
+
+def test_duplicate_metrics_separate_retrieval_judge_and_false_alarms():
+    from triage_agent.evals.run_eval import duplicate_metrics
+
+    def pair(n, original, cands, dup_of, status):
+        return {
+            "number": n,
+            "original": original,
+            "candidates": cands,
+            "duplicate_of": dup_of,
+            "dup_status": status,
+        }
+
+    pairs = [
+        pair(10, 1, [1, 2, 3], 1, "confirmed"),  # right
+        pair(11, 1, [1, 2, 3], 2, "confirmed"),  # retrieved, judge picked the wrong one
+        pair(12, 1, [4, 5, 6], None, "rejected"),  # never retrieved
+        pair(13, 1, [1, 7, 8], None, "rejected"),  # retrieved, judge said no
+    ]
+    negatives = [
+        {"number": 20, "duplicate_of": 9, "dup_status": "confirmed"},
+        {"number": 21, "duplicate_of": None, "dup_status": "rejected"},
+    ]
+    m = duplicate_metrics(pairs, negatives)
+    assert m["retrieved_in_candidates"] == 0.75
+    assert m["recall"] == 0.25
+    assert m["confirm_recall_when_retrieved"] == 1 / 3
+    assert m["precision_on_pairs"] == 0.5 and m["wrong_original_on_pairs"] == 1
+    assert m["false_duplicate_rate"] == 0.5 and m["false_proposals"] == [(20, 9)]
+    assert m["precision_pooled"] == 1 / 3

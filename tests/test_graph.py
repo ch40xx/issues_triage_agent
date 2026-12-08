@@ -1,13 +1,20 @@
 from types import SimpleNamespace
 
 from tests.test_llm_client import make_response
+from triage_agent.dups.search import Candidate, SearchResult
 from triage_agent.graph.build import (
     CHECK_MISSING,
     CLASSIFY,
+    CONFIRM_DUP,
+    FIND_DUPS,
     build_graph,
     triage,
 )
-from triage_agent.graph.prompts import CLASSIFY_SYSTEM, MISSING_INFO_SYSTEM
+from triage_agent.graph.prompts import (
+    CLASSIFY_SYSTEM,
+    CONFIRM_DUPLICATE_SYSTEM,
+    MISSING_INFO_SYSTEM,
+)
 
 COMPLETE_BUG = "pytest 8.3.2\n```python\ndef test(): ...\n```\nTraceback: KeyError"
 
@@ -15,13 +22,25 @@ COMPLETE_BUG = "pytest 8.3.2\n```python\ndef test(): ...\n```\nTraceback: KeyErr
 class ScriptedCompletions:
     """Answers per node, keyed by the system prompt, so tests don't depend on call order."""
 
-    def __init__(self, classify: list[str], missing: list[str] | None = None):
-        self.answers = {CLASSIFY_SYSTEM: list(classify), MISSING_INFO_SYSTEM: list(missing or [])}
+    NODES = {
+        CLASSIFY_SYSTEM: CLASSIFY,
+        MISSING_INFO_SYSTEM: CHECK_MISSING,
+        CONFIRM_DUPLICATE_SYSTEM: CONFIRM_DUP,
+    }
+
+    def __init__(
+        self, classify: list[str], missing: list[str] | None = None, confirm: list[str] = ()
+    ):
+        self.answers = {
+            CLASSIFY_SYSTEM: list(classify),
+            MISSING_INFO_SYSTEM: list(missing or []),
+            CONFIRM_DUPLICATE_SYSTEM: list(confirm),
+        }
         self.calls: list[str] = []
 
     def create(self, **kwargs):
         system = kwargs["messages"][0]["content"]
-        self.calls.append(CLASSIFY if system == CLASSIFY_SYSTEM else CHECK_MISSING)
+        self.calls.append(self.NODES[system])
         return make_response(self.answers[system].pop(0))
 
 
@@ -109,4 +128,104 @@ def test_usages_have_one_tagged_entry_per_llm_call():
 
 def test_graph_compiles_with_expected_nodes():
     nodes = set(build_graph().get_graph().nodes)
-    assert {"prepare", "classify", "check_version", "check_missing_info", "finalize"} <= nodes
+    assert {
+        "prepare",
+        "find_duplicates",
+        "confirm_duplicate",
+        "classify",
+        "check_version",
+        "check_missing_info",
+        "budget_exceeded",
+        "finalize",
+    } <= nodes
+
+
+class FakeRetriever:
+    name = "fake"
+
+    def __init__(self, scores: list[float]):
+        self.scores = scores
+        self.calls: list[dict] = []
+
+    def search(self, title, body, *, before, k, exclude=None):
+        self.calls.append({"before": before, "k": k, "exclude": exclude})
+        cands = [
+            Candidate(7 + i, f"earlier {7 + i}", "body", "2020-01-01", s)
+            for i, s in enumerate(self.scores[:k])
+        ]
+        usage = {"node": FIND_DUPS, "prompt_tokens": 5, "completion_tokens": 0, "latency_ms": 1.0}
+        return SearchResult(cands, usage)
+
+
+BUG = '{"label": "bug", "needs_human": false}'
+COMPLETE = '{"has_repro": true, "has_observed_behaviour": true}'
+
+
+def run_dups(confirm=(), classify=(BUG,), missing=(COMPLETE,), scores=(0.9, 0.5), **graph_kw):
+    completions = ScriptedCompletions(list(classify), list(missing), list(confirm))
+    client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    retriever = FakeRetriever(list(scores))
+    graph = build_graph(client, retriever=retriever, **graph_kw)
+    result = triage("t", COMPLETE_BUG, created_at="2024-01-01T00:00:00Z", number=99, graph=graph)
+    return result, completions.calls, retriever
+
+
+def test_confirmed_duplicate_names_a_candidate_and_the_rest_still_runs():
+    result, calls, retriever = run_dups(['{"reason": "same crash", "duplicate_of": 8}'])
+    assert calls == [CONFIRM_DUP, CLASSIFY, CHECK_MISSING]
+    assert (result.duplicate_of, result.dup_status, result.dup_reason) == (
+        8,
+        "confirmed",
+        "same crash",
+    )
+    assert [c["number"] for c in result.dup_candidates] == [7, 8]
+    assert "body" not in result.dup_candidates[0]
+    assert retriever.calls == [{"before": "2024-01-01T00:00:00Z", "k": 3, "exclude": 99}]
+    assert [u["node"] for u in result.usages] == [FIND_DUPS, CONFIRM_DUP, CLASSIFY, CHECK_MISSING]
+    assert (result.label, result.route) == ("bug", "auto")
+
+
+def test_weak_best_match_skips_the_confirm_call():
+    result, calls, _ = run_dups(scores=(0.3,), dup_threshold=0.5)
+    assert calls == [CLASSIFY, CHECK_MISSING]
+    assert (result.duplicate_of, result.dup_status) == (None, "below_threshold")
+
+
+def test_no_earlier_issues_means_no_confirm_call():
+    result, calls, _ = run_dups(scores=())
+    assert calls == [CLASSIFY, CHECK_MISSING]
+    assert result.dup_status == "no_candidates"
+
+
+def test_rejection_and_hallucinated_numbers_never_become_proposals():
+    result, _, _ = run_dups(['{"reason": "different", "duplicate_of": null}'])
+    assert (result.duplicate_of, result.dup_status) == (None, "rejected")
+    result, _, _ = run_dups(['{"reason": "see #1234", "duplicate_of": 1234}'])
+    assert (result.duplicate_of, result.dup_status) == (None, "invalid")
+
+
+def test_unparseable_confirm_drops_the_suggestion_but_not_the_run():
+    result, calls, _ = run_dups(["not json"])
+    assert calls == [CONFIRM_DUP, CLASSIFY, CHECK_MISSING]
+    assert (result.duplicate_of, result.dup_status, result.route) == (None, "invalid", "auto")
+
+
+def test_budget_stops_before_the_next_llm_call_and_keeps_partial_results():
+    # fake usage: find 5 tokens, each llm call 12; after confirm + classify = 29 >= 25
+    result, calls, _ = run_dups(['{"reason": "r", "duplicate_of": null}'], token_budget=25)
+    assert calls == [CONFIRM_DUP, CLASSIFY]
+    assert (result.route, result.route_reason) == ("human", "token budget exceeded")
+    assert (result.label, result.missing_info, result.dup_status) == ("bug", None, "rejected")
+
+
+def test_budget_already_spent_makes_no_llm_call_at_all():
+    result, calls, _ = run_dups(token_budget=0)
+    assert calls == []
+    assert (result.route, result.route_reason) == ("human", "token budget exceeded")
+    assert (result.label, result.dup_status) == (None, "skipped_budget")
+
+
+def test_dup_search_is_off_without_a_retriever():
+    result, calls = run(['{"label": "docs", "needs_human": false}'])
+    assert calls == [CLASSIFY]
+    assert (result.dup_status, result.dup_candidates) == ("disabled", [])
