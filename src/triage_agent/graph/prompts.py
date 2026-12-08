@@ -32,7 +32,13 @@ Answer two questions about the report:
 - has_repro: does it contain {rubric.REPRO}?
 - has_observed_behaviour: does it contain {rubric.OBSERVED}?
 
-Judge leniently, as a maintainer would: partial is fine if they could try it without asking.
+has_repro needs something a maintainer can run locally: test code, a script, or exact commands
+with the files they act on. Partial is fine if they could try it without asking. These are NOT a
+reproduction on their own:
+- a link to a CI run, build log or pull request,
+- a prose description of what the code does, without the code,
+- "run the test suite of <some large project>" without the specific test and steps.
+
 Ignore versions; they are checked separately. Judge only the text. Reply with JSON only."""
 
 
