@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from triage_agent import rubric as rubric_mod
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS issues (
     repo TEXT NOT NULL,
@@ -48,15 +50,26 @@ CREATE TABLE IF NOT EXISTS duplicates (
     source TEXT NOT NULL,           -- 'graphql' | 'comment' | 'none'
     PRIMARY KEY (repo, number)
 );
--- one row per labeller, so human audit labels and claude labels can be compared
+-- one row per labeller and rubric version, so human audit labels and model labels can be
+-- compared, and labels made under an old rubric never count toward the current one
 CREATE TABLE IF NOT EXISTS missing_info_labels (
     repo TEXT NOT NULL,
     number INTEGER NOT NULL,
     source TEXT NOT NULL,           -- 'human' or the labelling model, e.g. 'claude-opus-5-5'
+    rubric TEXT NOT NULL,           -- triage_agent.rubric.VERSION at labelling time
     missing INTEGER NOT NULL,       -- 1 = missing info per the rubric
     note TEXT,
     labeled_at TEXT NOT NULL,
-    PRIMARY KEY (repo, number, source)
+    PRIMARY KEY (repo, number, source, rubric)
+);
+-- an explicit "can't judge this one", so a skip doesn't block the audit forever
+CREATE TABLE IF NOT EXISTS label_skips (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    rubric TEXT NOT NULL,
+    skipped_at TEXT NOT NULL,
+    PRIMARY KEY (repo, number, source, rubric)
 );
 CREATE TABLE IF NOT EXISTS snapshots (
     repo TEXT PRIMARY KEY,
@@ -101,29 +114,27 @@ def connect(path: str | Path) -> sqlite3.Connection:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    _migrate_label_source(conn)
+    _migrate_labels(conn)
     conn.executescript(SCHEMA)
     return conn
 
 
-def _migrate_label_source(conn: sqlite3.Connection) -> None:
-    """Pre-`source` label tables only ever held hand labels; keep them, tagged human."""
+def _migrate_labels(conn: sqlite3.Connection) -> None:
+    """Older label tables lack `source` and/or `rubric`; every such row was made under rubric v1."""
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(missing_info_labels)")}
-    if not cols or "source" in cols:
+    if not cols or "rubric" in cols:
         return
-    conn.executescript(
-        """
-        ALTER TABLE missing_info_labels RENAME TO missing_info_labels_old;
-        CREATE TABLE missing_info_labels (
-            repo TEXT NOT NULL, number INTEGER NOT NULL, source TEXT NOT NULL,
-            missing INTEGER NOT NULL, note TEXT, labeled_at TEXT NOT NULL,
-            PRIMARY KEY (repo, number, source)
-        );
-        INSERT INTO missing_info_labels
-            SELECT repo, number, 'human', missing, NULL, labeled_at FROM missing_info_labels_old;
-        DROP TABLE missing_info_labels_old;
-        """
+    # before `source` existed, only humans labelled
+    source = "source" if "source" in cols else "'human'"
+    note = "note" if "note" in cols else "NULL"
+    conn.execute("ALTER TABLE missing_info_labels RENAME TO missing_info_labels_old")
+    conn.executescript(SCHEMA)
+    conn.execute(
+        f"INSERT INTO missing_info_labels SELECT repo, number, {source}, 'v1', missing, {note}, "
+        "labeled_at FROM missing_info_labels_old"
     )
+    conn.execute("DROP TABLE missing_info_labels_old")
+    conn.commit()
 
 
 def issue_from_api(repo: str, item: dict[str, Any]) -> Issue:
@@ -267,30 +278,60 @@ def set_missing_info(
     missing: bool,
     *,
     source: str = HUMAN,
+    rubric: str = rubric_mod.VERSION,
     note: str | None = None,
 ) -> None:
     conn.execute(
-        "INSERT INTO missing_info_labels VALUES (?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT (repo, number, source) DO UPDATE SET "
+        "INSERT INTO missing_info_labels VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (repo, number, source, rubric) DO UPDATE SET "
         "missing=excluded.missing, note=excluded.note, labeled_at=excluded.labeled_at",
-        (repo, number, source, int(missing), note, now_iso()),
+        (repo, number, source, rubric, int(missing), note, now_iso()),
     )
 
 
-def labels_by_source(conn: sqlite3.Connection, repo: str) -> dict[str, dict[int, bool]]:
+def add_skip(
+    conn: sqlite3.Connection,
+    repo: str,
+    number: int,
+    *,
+    source: str = HUMAN,
+    rubric: str = rubric_mod.VERSION,
+) -> None:
+    conn.execute(
+        "INSERT OR REPLACE INTO label_skips VALUES (?, ?, ?, ?, ?)",
+        (repo, number, source, rubric, now_iso()),
+    )
+
+
+def skipped(
+    conn: sqlite3.Connection, repo: str, source: str = HUMAN, rubric: str = rubric_mod.VERSION
+) -> set[int]:
+    rows = conn.execute(
+        "SELECT number FROM label_skips WHERE repo=? AND source=? AND rubric=?",
+        (repo, source, rubric),
+    )
+    return {r["number"] for r in rows}
+
+
+def labels_by_source(
+    conn: sqlite3.Connection, repo: str, rubric: str = rubric_mod.VERSION
+) -> dict[str, dict[int, bool]]:
     out: dict[str, dict[int, bool]] = {}
     rows = conn.execute(
-        "SELECT number, source, missing FROM missing_info_labels WHERE repo=?", (repo,)
+        "SELECT number, source, missing FROM missing_info_labels WHERE repo=? AND rubric=?",
+        (repo, rubric),
     )
     for r in rows:
         out.setdefault(r["source"], {})[r["number"]] = bool(r["missing"])
     return out
 
 
-def missing_info_labels(conn: sqlite3.Connection, repo: str) -> dict[int, tuple[bool, str]]:
+def missing_info_labels(
+    conn: sqlite3.Connection, repo: str, rubric: str = rubric_mod.VERSION
+) -> dict[int, tuple[bool, str]]:
     """Resolved ground truth: a human label wins over a model label for the same issue."""
     resolved: dict[int, tuple[bool, str]] = {}
-    for source, labels in labels_by_source(conn, repo).items():
+    for source, labels in labels_by_source(conn, repo, rubric).items():
         for number, missing in labels.items():
             if number not in resolved or source == HUMAN:
                 resolved[number] = (missing, source)

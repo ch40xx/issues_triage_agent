@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from triage_agent import baseline
+from triage_agent import baseline, rubric
 from triage_agent.config import get_settings
 from triage_agent.data import store
 from triage_agent.data.label_missing import audit_sample
@@ -56,8 +56,9 @@ def holdout_blockers(conn: sqlite3.Connection, repo: str, split_doc: dict) -> li
     unlabeled = unlabeled_bugs(split_doc["holdout"], store.missing_info_labels(conn, repo))
     if unlabeled:
         problems.append(f"{len(unlabeled)} holdout bugs have no missing-info label")
-    human = store.labels_by_source(conn, repo).get(store.HUMAN, {})
-    unaudited = [n for n in audit_sample(split_doc) if n not in human]
+    handled = set(store.labels_by_source(conn, repo).get(store.HUMAN, {}))
+    handled |= store.skipped(conn, repo)
+    unaudited = [n for n in audit_sample(split_doc) if n not in handled]
     if unaudited:
         problems.append(f"{len(unaudited)} audit issues lack a human label: run `make label-audit`")
     return problems
@@ -140,7 +141,9 @@ def evaluate(
         },
         "missing_info": {
             **metrics.binary(mi_true, mi_pred),
+            "rubric": rubric.VERSION,
             "label_sources": dict(Counter(r["missing_source"] for r in mi)),
+            "human_skipped": sorted(store.skipped(conn, repo) & {r["number"] for r in rows}),
             "labeller_agreement": label_agreement(
                 store.labels_by_source(conn, repo), {r["number"] for r in rows}
             ),

@@ -12,16 +12,15 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
+from triage_agent import rubric
 from triage_agent.data import store
 from triage_agent.data.split import load_split, split_path
 from triage_agent.text import clean_body
 
-RUBRIC = """\
-Missing info = the bug report lacks ANY of:
-  1. a runnable reproduction (code snippet or commands)
-  2. the observed behaviour (traceback, error output, or what went wrong)
-  3. pytest and Python versions
-Answer: y = missing info, n = complete, s = skip, q = quit"""
+RUBRIC = f"""\
+Missing info (rubric {rubric.VERSION}) = the bug report lacks ANY of:
+{rubric.CRITERIA}
+Answer: y = missing info, n = complete, s = can't judge (skip), q = quit"""
 AUDIT_SIZE = 20
 AUDIT_SEED = 0
 
@@ -58,6 +57,9 @@ def label_loop(
             show("y / n / s / q")
         if answer == "q":
             break
+        if answer == "s":
+            store.add_skip(conn, repo, number)
+            conn.commit()
         if answer in {"y", "n"}:
             store.set_missing_info(conn, repo, number, answer == "y", source=store.HUMAN)
             conn.commit()
@@ -92,7 +94,13 @@ def import_labels(
         if not isinstance(row["missing"], bool):
             raise ValueError(f"#{row['number']}: 'missing' must be true/false")
         store.set_missing_info(
-            conn, repo, row["number"], row["missing"], source=source, note=row.get("reason")
+            conn,
+            repo,
+            row["number"],
+            row["missing"],
+            source=source,
+            rubric=row.get("rubric", rubric.VERSION),
+            note=row.get("reason"),
         )
         n += 1
     conn.commit()
@@ -130,9 +138,9 @@ def main() -> None:
         print(f"imported {n} labels from {args.source}")
         return
 
-    human = by_source.get(store.HUMAN, {})
+    handled = set(by_source.get(store.HUMAN, {})) | store.skipped(conn, args.repo)
     pool = audit_sample(split_doc) if args.audit else full_queue
-    todo = [n for n in pool if n not in human]
+    todo = [n for n in pool if n not in handled]
     print(f"{len(todo)} bugs to label. Progress is saved after every answer.")
     done = label_loop(conn, args.repo, todo)
     print(f"\nlabeled {done} this session")

@@ -123,6 +123,7 @@ def test_label_loop_saves_answers_and_quits():
     done = label_loop(conn, REPO, [1, 2, 3], ask=lambda _: next(answers), show=lambda _: None)
     assert done == 1
     assert store.missing_info_labels(conn, REPO) == {1: (True, "human")}
+    assert store.skipped(conn, REPO) == {2}
 
 
 def test_audit_sample_is_fixed_and_from_holdout_bugs():
@@ -157,7 +158,18 @@ def test_migration_keeps_old_labels_as_human(tmp_path):
     old.execute("INSERT INTO missing_info_labels VALUES (?, 7, 1, 'now')", (REPO,))
     old.commit()
     old.close()
-    assert store.labels_by_source(store.connect(db), REPO) == {"human": {7: True}}
+    conn = store.connect(db)
+    # migrated rows were made under rubric v1, so they don't count toward the current rubric
+    assert store.labels_by_source(conn, REPO, rubric="v1") == {"human": {7: True}}
+    assert store.labels_by_source(conn, REPO) == {}
+
+
+def test_labels_are_scoped_to_rubric_version():
+    conn = store.connect(":memory:")
+    store.set_missing_info(conn, REPO, 1, True, rubric="v1")
+    store.set_missing_info(conn, REPO, 1, False, rubric="v2")
+    assert store.missing_info_labels(conn, REPO, rubric="v1") == {1: (True, "human")}
+    assert store.missing_info_labels(conn, REPO, rubric="v2") == {1: (False, "human")}
 
 
 def test_holdout_blocked_until_labelled_and_audited():
@@ -167,6 +179,9 @@ def test_holdout_blocked_until_labelled_and_audited():
     for n in range(3):
         store.set_missing_info(conn, REPO, n, True, source="claude-x")
     assert len(holdout_blockers(conn, REPO, split)) == 1
-    for n in range(3):
-        store.set_missing_info(conn, REPO, n, True)
+    store.set_missing_info(conn, REPO, 0, True)
+    store.set_missing_info(conn, REPO, 1, True)
+    assert len(holdout_blockers(conn, REPO, split)) == 1
+    # an explicit skip counts as handled, so the audit can finish
+    store.add_skip(conn, REPO, 2)
     assert holdout_blockers(conn, REPO, split) == []
