@@ -1,7 +1,7 @@
 # Progress
 
 ## Current milestone
-M5 — Evals: done on `milestone-5-evals` except the 10-draft human audit (`make draft-audit`, see Handoff).
+M5 — Evals: done on `milestone-5-evals`, PR #6 open; the 10-draft human audit is still pending (see Handoff).
 M0–M4 are merged into `main`. Next: the audit, PR, then the M6/M7 plan.
 
 ## Milestones
@@ -92,11 +92,11 @@ M0–M4 are merged into `main`. Next: the audit, PR, then the M6/M7 plan.
   `evals/results/m5-failures.md`. ADR 0013, `docs/learnings/m5-evals.md`.
 
 ## Handoff (2026-12-09, end of M5)
-- **State:** M5 is committed on `milestone-5-evals`, not yet pushed. One step is left, and it's the user's:
+- **State:** M5 is pushed on `milestone-5-evals`, PR #6 open (the user squash-merges). Still open, the user's step:
   blind-score 10 drafts with `make draft-audit RESULTS=evals/results/agent-holdout-20261208T194321.json`.
   Then rebuild the report (the `make report` line in the README, with the six holdout files listed in
-  `m5-holdout.md`), replace "Human audit of 10: pending" in the README with the agreement figures, push,
-  and open the PR. Push as before: `git -c 'credential.helper=!gh auth git-credential' push
+  `m5-holdout.md`), replace "Human audit of 10: pending" in the README with the agreement figures, and push
+  a follow-up commit. Push as before: `git -c 'credential.helper=!gh auth git-credential' push
   https://github.com/ch40xx/issues_triage_agent.git <branch>`.
 - **Scores** are in `data/triage.sqlite` → `draft_scores` (run `agent-holdout-20261208T194321`, source
   `claude-opus-5-5`, 24 rows). The scorer's input/output files are in the job tmp dir, not the repo.
