@@ -14,7 +14,14 @@ RESUME_AT_C = 70
 POLL_S = 15.0
 
 
-def read_nvidia_temp() -> int | None:
+def _num(token: str) -> float | None:
+    try:
+        return float(token)
+    except ValueError:
+        return None  # "[N/A]" on some boards
+
+
+def read_nvidia_temp() -> float | None:
     """Hottest GPU in °C; None when nvidia-smi is missing or says nothing usable."""
     try:
         out = subprocess.run(
@@ -26,14 +33,15 @@ def read_nvidia_temp() -> int | None:
         ).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
-    temps = [int(t) for t in out.split() if t.strip().isdigit()]
+    # some drivers print decimals ("46.24"): an int-only parse left the guard blind for a whole run
+    temps = [t for tok in out.split() if (t := _num(tok)) is not None]
     return max(temps) if temps else None
 
 
 class GpuGuard:
     def __init__(
         self,
-        read_temp: Callable[[], int | None] = read_nvidia_temp,
+        read_temp: Callable[[], float | None] = read_nvidia_temp,
         sleep: Callable[[float], None] = time.sleep,
         pause_at: int = PAUSE_AT_C,
         resume_at: int = RESUME_AT_C,
@@ -43,9 +51,9 @@ class GpuGuard:
         self.pause_at, self.resume_at, self.poll_s = pause_at, resume_at, poll_s
         self.paused_s = 0.0
         self.pauses = 0
-        self.max_temp: int | None = None
+        self.max_temp: float | None = None
 
-    def _read(self) -> int | None:
+    def _read(self) -> float | None:
         t = self.read_temp()
         if t is not None:
             self.max_temp = t if self.max_temp is None else max(self.max_temp, t)

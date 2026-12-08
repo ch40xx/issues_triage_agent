@@ -551,6 +551,8 @@ def main() -> None:
     global GUARD
     if settings.llm_backend == "local" and not args.no_gpu_guard:
         GUARD = GpuGuard()
+        if GUARD.read_temp() is None:
+            print("warning: gpu guard can't read a temperature; running unguarded", file=sys.stderr)
     t0 = time.perf_counter()
     if resume:
         rows_dir, started = resume, datetime.fromisoformat(saved["started_at"])

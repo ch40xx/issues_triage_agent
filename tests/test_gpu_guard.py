@@ -43,3 +43,10 @@ def test_reads_hottest_gpu(monkeypatch):
     out = subprocess.CompletedProcess([], 0, stdout="54\n71\n")
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: out)
     assert gpu_guard.read_nvidia_temp() == 71
+
+
+def test_reads_decimal_temperatures(monkeypatch):
+    # what this machine's driver prints
+    out = subprocess.CompletedProcess([], 0, stdout="46.24\n[N/A]\n")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: out)
+    assert gpu_guard.read_nvidia_temp() == 46.24
