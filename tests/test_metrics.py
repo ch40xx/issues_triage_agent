@@ -57,3 +57,16 @@ def test_mentions_original_catches_refs_and_links_only():
     assert mentions_original("t", "see #123", 123)
     assert mentions_original("t", "github.com/o/r/issues/123", 123)
     assert not mentions_original("t", "see #1234", 123)
+
+
+def test_threshold_sweep_only_drops_proposals_below_the_cut():
+    from triage_agent.evals.dup_threshold import at_threshold
+
+    rows = [
+        {"number": 1, "duplicate_of": 5, "dup_status": "confirmed"},
+        {"number": 2, "duplicate_of": 6, "dup_status": "confirmed"},
+    ]
+    out = at_threshold(rows, {1: 0.9, 2: 0.6}, 0.7)
+    assert [r["duplicate_of"] for r in out] == [5, None]
+    assert out[1]["dup_status"] == "below_threshold"
+    assert rows[1]["duplicate_of"] == 6  # input untouched
