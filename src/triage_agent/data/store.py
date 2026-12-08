@@ -47,7 +47,20 @@ CREATE TABLE IF NOT EXISTS duplicates (
     repo TEXT NOT NULL,
     number INTEGER NOT NULL,
     original INTEGER,               -- null when closed as duplicate but the original is unknown
-    source TEXT NOT NULL,           -- 'graphql' | 'comment' | 'none'
+    source TEXT NOT NULL,           -- 'graphql' | 'timeline' | 'comment' | 'none'
+    PRIMARY KEY (repo, number)
+);
+-- every issue in the repo, for duplicate search. kept apart from `issues` so a bigger
+-- search corpus can never change which issues are eligible for the label split
+CREATE TABLE IF NOT EXISTS corpus (
+    repo TEXT NOT NULL,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT,
+    state TEXT NOT NULL,
+    state_reason TEXT,
+    created_at TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
     PRIMARY KEY (repo, number)
 );
 -- one row per labeller and rubric version, so human audit labels and model labels can be
@@ -338,16 +351,74 @@ def missing_info_labels(
     return resolved
 
 
-def duplicate_pairs(conn: sqlite3.Connection, repo: str) -> list[tuple[int, int]]:
-    """(duplicate, original) where the original is in the store and was created earlier."""
+@dataclass(frozen=True)
+class DupPair:
+    duplicate: int
+    original: int
+    created_at: str  # when the duplicate was opened; decides its split
+    source: str
+
+
+def duplicate_pairs(conn: sqlite3.Connection, repo: str) -> list[DupPair]:
+    """Closed duplicates whose original is in the corpus and was created earlier."""
     rows = conn.execute(
         """
-        SELECT d.number, d.original FROM duplicates d
-        JOIN issues dup ON dup.repo = d.repo AND dup.number = d.number
-        JOIN issues orig ON orig.repo = d.repo AND orig.number = d.original
-        WHERE d.repo = ? AND orig.created_at < dup.created_at
+        SELECT d.number, d.original, dup.created_at, d.source FROM duplicates d
+        JOIN corpus dup ON dup.repo = d.repo AND dup.number = d.number
+        JOIN corpus orig ON orig.repo = d.repo AND orig.number = d.original
+        WHERE d.repo = ? AND dup.state = 'closed' AND orig.created_at < dup.created_at
         ORDER BY d.number
         """,
         (repo,),
     )
-    return [(r[0], r[1]) for r in rows]
+    return [DupPair(*r) for r in rows]
+
+
+def upsert_corpus_issue(conn: sqlite3.Connection, issue: Issue) -> None:
+    conn.execute(
+        """
+        INSERT INTO corpus VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (repo, number) DO UPDATE SET
+            title=excluded.title, body=excluded.body, state=excluded.state,
+            state_reason=excluded.state_reason, fetched_at=excluded.fetched_at
+        """,
+        (
+            issue.repo,
+            issue.number,
+            issue.title,
+            issue.body,
+            issue.state,
+            issue.state_reason,
+            issue.created_at,
+            now_iso(),
+        ),
+    )
+
+
+def corpus_numbers(conn: sqlite3.Connection, repo: str) -> list[int]:
+    rows = conn.execute("SELECT number FROM corpus WHERE repo=? ORDER BY number", (repo,))
+    return [r[0] for r in rows]
+
+
+# graphql (native duplicateOf) beats a timeline mark, which beats a regex over comments
+SOURCE_RANK = {"graphql": 0, "timeline": 1, "comment": 2, "none": 3}
+
+
+def apply_duplicate_marks(
+    conn: sqlite3.Connection, repo: str, marks: dict[int, int], source: str = "timeline"
+) -> int:
+    """Store pairs unless a stronger source already names an original for that issue."""
+    written = 0
+    for dup, original in marks.items():
+        if SOURCE_RANK[source] < duplicate_source_rank(conn, repo, dup):
+            upsert_duplicate(conn, repo, dup, original, source)
+            written += 1
+    return written
+
+
+def duplicate_source_rank(conn: sqlite3.Connection, repo: str, number: int) -> int:
+    """Rank of the source that currently names this issue's original; no row ranks weakest."""
+    row = conn.execute(
+        "SELECT source FROM duplicates WHERE repo=? AND number=?", (repo, number)
+    ).fetchone()
+    return SOURCE_RANK[row["source"]] if row else len(SOURCE_RANK)

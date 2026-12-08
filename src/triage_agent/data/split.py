@@ -46,6 +46,18 @@ def split_path(repo: str) -> Path:
     return SPLITS_DIR / f"{repo.replace('/', '__')}.json"
 
 
+def dup_split_path(repo: str) -> Path:
+    return SPLITS_DIR / f"{repo.replace('/', '__')}.duplicates.json"
+
+
+def split_pairs(pairs: list[store.DupPair], cutoff: str) -> dict[str, list[store.DupPair]]:
+    """Same date cutoff as the label split: holdout duplicates are as recent as holdout labels."""
+    return {
+        "holdout": [p for p in pairs if p.created_at >= cutoff],
+        "dev": [p for p in pairs if p.created_at < cutoff],
+    }
+
+
 def load_split(path: str | Path) -> dict:
     return json.loads(Path(path).read_text())
 
@@ -81,8 +93,17 @@ def main() -> None:
     SPLITS_DIR.mkdir(parents=True, exist_ok=True)
     split_path(args.repo).write_text(json.dumps(doc, indent=1) + "\n")
 
+    cutoff = split["holdout"][-1].created_at
+    pair_split = split_pairs(store.duplicate_pairs(conn, args.repo), cutoff)
+    dup_doc = {
+        "repo": args.repo,
+        "holdout_cutoff": cutoff,
+        **{name: [p.__dict__ for p in rows] for name, rows in pair_split.items()},
+    }
+    dup_split_path(args.repo).write_text(json.dumps(dup_doc, indent=1) + "\n")
+
     all_issues = store.all_issues(conn, args.repo)
-    pairs = store.duplicate_pairs(conn, args.repo)
+    n_corpus = conn.execute("SELECT COUNT(*) FROM corpus WHERE repo=?", (args.repo,)).fetchone()[0]
     dup_rows = conn.execute(
         "SELECT source, COUNT(*) FROM duplicates WHERE repo=? GROUP BY source", (args.repo,)
     ).fetchall()
@@ -103,8 +124,16 @@ def main() -> None:
             }
             for name, rows in split.items()
         },
-        "closed_as_duplicate": {source: n for source, n in dup_rows},
-        "duplicate_pairs_resolvable": len(pairs),
+        "duplicate_rows_by_source": {source: n for source, n in dup_rows},
+        "duplicate_pairs_resolvable": sum(len(rows) for rows in pair_split.values()),
+        "search_corpus_issues": n_corpus,
+        "duplicate_pairs": {
+            "holdout_cutoff": cutoff,
+            **{
+                name: {"n": len(rows), "by_source": dict(Counter(p.source for p in rows))}
+                for name, rows in pair_split.items()
+            },
+        },
     }
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     out = RESULTS_DIR / f"dataset-{args.repo.replace('/', '__')}.json"

@@ -1,4 +1,4 @@
-.PHONY: install lint fmt test smoke run docker-build docker-run fetch split label label-audit eval eval-dev
+.PHONY: install lint fmt test smoke run docker-build docker-run fetch fetch-corpus split label label-audit eval eval-dev
 
 IMAGE := triage-agent
 # load .env only if it exists; uv errors on a missing --env-file
@@ -36,6 +36,10 @@ docker-run:
 # m1 data pipeline: fetch -> split -> label (by hand) -> eval
 fetch:
 	uv run $(ENV_FILE) python -m triage_agent.data.fetch
+
+# m3: every issue (for duplicate search) + duplicate marks from all timelines
+fetch-corpus:
+	uv run $(ENV_FILE) python -m triage_agent.data.fetch --corpus
 
 split:
 	uv run python -m triage_agent.data.split
