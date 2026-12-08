@@ -1,6 +1,7 @@
-"""Run the single-prompt baseline on a split and write evals/results/baseline-<split>-<ts>.json.
+"""Run a system (single-prompt baseline or the graph agent) on a split.
 
-uv run python -m triage_agent.evals.run_baseline --split dev --limit 50
+Writes evals/results/<system>-<split>-<ts>.json.
+uv run python -m triage_agent.evals.run_eval --system agent --split dev --limit 50
 """
 
 import argparse
@@ -10,6 +11,7 @@ import subprocess
 import time
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,10 +25,70 @@ from triage_agent.data.label_missing import audit_sample
 from triage_agent.data.labels import load_label_map
 from triage_agent.data.split import load_split, split_path
 from triage_agent.evals import metrics
-from triage_agent.llm.client import ChatResult
+from triage_agent.graph import build as agent
 
 RESULTS_DIR = Path("evals/results")
-PredictFn = Callable[[str, str], tuple[baseline.BaselinePrediction | None, ChatResult]]
+
+
+@dataclass(frozen=True)
+class Prediction:
+    """What any system under test returns for one issue."""
+
+    label: str | None
+    missing_info: bool | None
+    route: str = "auto"
+    usages: list[dict[str, Any]] = field(default_factory=list)
+
+
+PredictFn = Callable[[str, str], Prediction]
+
+
+def baseline_predict(title: str, body: str) -> Prediction:
+    pred, result = baseline.predict(title, body)
+    usage = {"node": "baseline", **result.usage.model_dump()}
+    if pred is None:
+        return Prediction(None, None, "auto", [usage])
+    return Prediction(pred.label, pred.missing_info, "auto", [usage])
+
+
+def make_agent_predict() -> PredictFn:
+    graph = agent.build_graph()  # compile once, reuse for every issue
+
+    def predict(title: str, body: str) -> Prediction:
+        r = agent.triage(title, body, graph=graph)
+        return Prediction(r.label, r.missing_info, r.route, r.usages)
+
+    return predict
+
+
+SYSTEMS: dict[str, tuple[Callable[[], PredictFn], Callable[[], str]]] = {
+    "baseline": (lambda: baseline_predict, baseline.prompt_sha256),
+    "agent": (make_agent_predict, agent.prompt_sha256),
+}
+
+
+def row_label(pred: Prediction) -> str:
+    # a human-routed issue is not an automatic answer, so it scores as wrong (comparable
+    # with the baseline, which can't abstain); the routing rate is reported separately
+    if pred.route == "human":
+        return metrics.ROUTED_HUMAN
+    return pred.label or metrics.PARSE_FAIL
+
+
+def usage_by_node(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    nodes: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        for u in r["usages"]:
+            nodes.setdefault(u["node"], []).append(u)
+    return {
+        node: {
+            "calls": len(us),
+            "prompt_tokens_total": sum(u["prompt_tokens"] for u in us),
+            "completion_tokens_total": sum(u["completion_tokens"] for u in us),
+            "latency_ms_p50": metrics.percentile([u["latency_ms"] for u in us], 50),
+        }
+        for node, us in nodes.items()
+    }
 
 
 def model_digest(model: str) -> str | None:
@@ -59,7 +121,7 @@ def unlabeled_bugs(examples: list[dict], labels: dict) -> list[int]:
 
 
 def holdout_blockers(conn: sqlite3.Connection, repo: str, split_doc: dict) -> list[str]:
-    """Labels and the human audit must exist before any baseline output on the holdout."""
+    """Labels and the human audit must exist before any system output on the holdout."""
     problems = []
     unlabeled = unlabeled_bugs(split_doc["holdout"], store.missing_info_labels(conn, repo))
     if unlabeled:
@@ -95,7 +157,7 @@ def evaluate(
     repo: str,
     examples: list[dict],
     classes: tuple[str, ...],
-    predict_fn: PredictFn = baseline.predict,
+    predict_fn: PredictFn = baseline_predict,
 ) -> dict[str, Any]:
     labels = store.missing_info_labels(conn, repo)
     rows = []
@@ -103,20 +165,27 @@ def evaluate(
         issue = store.get_issue(conn, repo, ex["number"])
         if issue is None:
             raise LookupError(f"issue {ex['number']} in split but not in the store")
-        pred, result = predict_fn(issue.title, issue.body)
+        pred = predict_fn(issue.title, issue.body)
+        costs = [u["est_cost_usd"] for u in pred.usages]
         rows.append(
             {
                 "number": ex["number"],
                 "true": ex["label"],
-                "pred": pred.label if pred else metrics.PARSE_FAIL,
+                "pred": row_label(pred),
+                "route": pred.route,
                 "missing_true": labels[ex["number"]][0]
                 if ex["label"] == "bug" and ex["number"] in labels
                 else None,
                 "missing_source": labels[ex["number"]][1]
                 if ex["label"] == "bug" and ex["number"] in labels
                 else None,
-                "missing_pred": pred.missing_info if pred else None,
-                **result.usage.model_dump(exclude={"model"}),
+                "missing_pred": pred.missing_info,
+                "llm_calls": len(pred.usages),
+                "prompt_tokens": sum(u["prompt_tokens"] for u in pred.usages),
+                "completion_tokens": sum(u["completion_tokens"] for u in pred.usages),
+                "latency_ms": round(sum(u["latency_ms"] for u in pred.usages), 1),
+                "est_cost_usd": None if None in costs else sum(costs),
+                "usages": [{k: v for k, v in u.items() if k != "model"} for u in pred.usages],
             }
         )
 
@@ -127,8 +196,8 @@ def evaluate(
     def macro(sample: list[tuple[str, str]]) -> float:
         return metrics.macro_f1([t for t, _ in sample], [p for _, p in sample], classes)
 
-    # missing-info is judged on true bugs with a label (decision Q13); a parse
-    # failure counts as a wrong answer, not a skipped one
+    # missing-info is judged on true bugs with a label (decision Q13); no answer (parse
+    # failure, human route before the check) counts as wrong, not skipped
     mi = [r for r in rows if r["missing_true"] is not None]
     mi_true = [r["missing_true"] for r in mi]
     mi_pred = [
@@ -147,6 +216,17 @@ def evaluate(
             "confusion": metrics.confusion(y_true, y_pred, classes),
             "parse_failures": y_pred.count(metrics.PARSE_FAIL),
         },
+        "routing": {
+            "human": y_pred.count(metrics.ROUTED_HUMAN),
+            "human_rate": y_pred.count(metrics.ROUTED_HUMAN) / len(rows),
+            # how good the automatic answers are when the system doesn't hand off
+            "auto_accuracy": metrics.accuracy(
+                [r["true"] for r in rows if r["route"] == "auto"],
+                [r["pred"] for r in rows if r["route"] == "auto"],
+            )
+            if any(r["route"] == "auto" for r in rows)
+            else None,
+        },
         "missing_info": {
             **metrics.binary(mi_true, mi_pred),
             "rubric": rubric.VERSION,
@@ -162,11 +242,13 @@ def evaluate(
             "prompt_tokens_total": sum(r["prompt_tokens"] for r in rows),
             "completion_tokens_total": sum(r["completion_tokens"] for r in rows),
             "prompt_tokens_mean": sum(r["prompt_tokens"] for r in rows) / len(rows),
+            "llm_calls_mean": sum(r["llm_calls"] for r in rows) / len(rows),
             "latency_ms_p50": metrics.percentile(latencies, 50),
             "latency_ms_p95": metrics.percentile(latencies, 95),
             # sequential calls on one gpu, so summed latency approximates gpu-seconds
             "model_seconds_total": sum(latencies) / 1000,
             "est_cost_usd_total": None if None in costs else sum(costs),
+            "by_node": usage_by_node(rows),
         },
     }
     return {"metrics": summary, "predictions": rows}
@@ -176,6 +258,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default="pytest-dev/pytest")
     parser.add_argument("--db", default="data/triage.sqlite")
+    parser.add_argument("--system", choices=sorted(SYSTEMS), default="agent")
     parser.add_argument("--split", choices=["dev", "holdout"], default="dev")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument(
@@ -200,17 +283,18 @@ def main() -> None:
     settings = get_settings()
     started = datetime.now(UTC)
     t0 = time.perf_counter()
-    result = evaluate(conn, args.repo, examples, lm.classes)
+    make_predict, prompt_hash = SYSTEMS[args.system]
+    result = evaluate(conn, args.repo, examples, lm.classes, make_predict())
     doc = {
         "meta": {
-            "kind": "baseline",
+            "kind": args.system,
             "repo": args.repo,
             "split": args.split,
             "limit": args.limit,
             "snapshot": split_doc["snapshot"],
             "split_file": str(split_path(args.repo)),
             "label_map_sha256": lm.sha256,
-            "prompt_sha256": baseline.prompt_sha256(),
+            "prompt_sha256": prompt_hash(),
             "model": settings.llm_model,
             "model_digest": model_digest(settings.llm_model),
             "temperature": 0.0,
@@ -222,7 +306,7 @@ def main() -> None:
         **result,
     }
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    out = RESULTS_DIR / f"baseline-{args.split}-{started:%Y%m%dT%H%M%S}.json"
+    out = RESULTS_DIR / f"{args.system}-{args.split}-{started:%Y%m%dT%H%M%S}.json"
     out.write_text(json.dumps(doc, indent=1) + "\n")
     print(json.dumps(doc["metrics"], indent=1))
     print(f"wrote {out}")

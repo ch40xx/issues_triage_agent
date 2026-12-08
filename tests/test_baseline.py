@@ -5,8 +5,7 @@ from triage_agent import baseline
 from triage_agent.data import store
 from triage_agent.data.label_missing import audit_sample, import_labels, label_loop, queue
 from triage_agent.evals import metrics
-from triage_agent.evals.run_baseline import evaluate, holdout_blockers, unlabeled_bugs
-from triage_agent.llm.client import ChatResult, Usage
+from triage_agent.evals.run_eval import Prediction, evaluate, holdout_blockers, unlabeled_bugs
 from triage_agent.text import TRUNCATION_MARKER, clean_body
 
 REPO = "pytest-dev/pytest"
@@ -44,16 +43,25 @@ def test_prompt_hash_is_stable():
     assert baseline.prompt_sha256() == baseline.prompt_sha256()
 
 
-def _usage() -> Usage:
-    return Usage(
-        model="m",
-        prompt_tokens=10,
-        completion_tokens=5,
-        reasoning_tokens=None,
-        reasoning_chars=0,
-        latency_ms=100.0,
-        est_cost_usd=0.0,
-    )
+def _usage(node: str = "baseline") -> dict:
+    return {
+        "node": node,
+        "model": "m",
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "latency_ms": 100.0,
+        "est_cost_usd": 0.0,
+    }
+
+
+def _issues(conn, numbers):
+    for n in numbers:
+        store.upsert_issue(
+            conn,
+            store.Issue(
+                REPO, n, f"t{n}", "b", "closed", None, "2026", None, "a", "User", "NONE", (), None
+            ),
+        )
 
 
 def test_evaluate_counts_parse_failures_and_missing_info():
@@ -74,13 +82,13 @@ def test_evaluate_counts_parse_failures_and_missing_info():
         {"number": 3, "label": "bug"},
     ]
     canned = {
-        "t1": baseline.BaselinePrediction(label="bug", missing_info=True),
-        "t2": None,
-        "t3": baseline.BaselinePrediction(label="bug", missing_info=False),
+        "t1": Prediction("bug", True, "auto", [_usage()]),
+        "t2": Prediction(None, None, "auto", [_usage()]),
+        "t3": Prediction("bug", False, "auto", [_usage()]),
     }
 
     def fake_predict(title, body):
-        return canned[title], ChatResult(text="", finish_reason="stop", usage=_usage())
+        return canned[title]
 
     out = evaluate(conn, REPO, examples, ("bug", "feature", "docs", "other"), fake_predict)
     m = out["metrics"]
@@ -98,7 +106,25 @@ def test_evaluate_counts_parse_failures_and_missing_info():
         "disagreements": [1],
     }
     assert m["usage"]["model_seconds_total"] == 0.3
+    assert m["usage"]["by_node"]["baseline"]["calls"] == 3
     assert unlabeled_bugs(examples, {1: True}) == [3]
+
+
+def test_human_route_scores_as_wrong_and_is_reported():
+    conn = store.connect(":memory:")
+    _issues(conn, (1, 2))
+    examples = [{"number": 1, "label": "bug"}, {"number": 2, "label": "docs"}]
+    canned = {
+        "t1": Prediction("bug", None, "human", [_usage("classify")]),
+        "t2": Prediction("docs", False, "auto", [_usage("classify")]),
+    }
+    out = evaluate(
+        conn, REPO, examples, ("bug", "feature", "docs", "other"), lambda t, b: canned[t]
+    )
+    m = out["metrics"]
+    assert m["label"]["accuracy"] == 0.5
+    assert m["label"]["confusion"]["bug"][metrics.ROUTED_HUMAN] == 1
+    assert m["routing"] == {"human": 1, "human_rate": 0.5, "auto_accuracy": 1.0}
 
 
 def test_label_queue_puts_holdout_first_and_skips_done():

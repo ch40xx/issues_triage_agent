@@ -11,6 +11,7 @@ GitHub issue-triage agent. For a newly opened issue in a mid-size Python OSS rep
 - Code lives in `src/triage_agent/` (imports: `triage_agent.*`).
 
 Plan: `private/ROADMAP.md` (gitignored). When planning, read only the Project 1 section unless I ask for more.
+The roadmap is the original plan and is partly stale: where it disagrees with the decisions in `docs/PROGRESS.md` or `docs/adr/`, those win (e.g. one model, no thread compaction, evals before MCP).
 Current state: @docs/PROGRESS.md
 
 ## How we work
@@ -58,5 +59,5 @@ docs: context7 before unfamiliar APIs
 - `make docker-build && make docker-run` — container on host network
 - `make fetch` / `make split` — github issues → sqlite → temporal split + stats
 - `make label` / `make label-audit` — human missing-info labels (full queue / 20-issue audit). Model labels go through `label_missing --export/--import` with their `--source` recorded (ADR 0006)
-- `make eval-dev` / `make eval` — baseline on dev / holdout (holdout refuses until labelled)
+- `make eval-dev` / `make eval` — `SYSTEM=agent` (default) or `SYSTEM=baseline` on dev / holdout (holdout refuses until labels + audit exist)
 - later: `docker compose up` (M7)
