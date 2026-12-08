@@ -56,10 +56,22 @@ duplicates about as often as false ones. Its reasoning tokens push runs over the
 stop hides the label (macro-F1 0.69 → 0.65 on the same issues). On 26 calls it used all 2,048 tokens
 thinking and returned nothing. Frozen agent config for the holdout: thinking off, k = 3, τ = 0, budget 10k.
 
+## Finding: seeded passes in one session are identical
+The 3 seeded passes per system ran back to back in one Ollama session and gave identical outputs: every label,
+missing-info flag and duplicate decision matched. Only latency moved, by about 1%. So within a session, a seed
+makes qwen fully repeatable, and the min–max columns in `m5-holdout.md` show no spread. That doesn't measure
+run-to-run noise.
+
+Cross-session noise is real, though. The old unseeded baseline pass (`baseline-holdout-20261208T101026.json`)
+used the same prompt hash and model digest as the new seed-1 pass, nine hours earlier, and 2 of 100 labels
+differ (#13957, #13512), both right in the old pass. Macro-F1 is 0.56 there and 0.54 here. A label gap under
+about ±0.02 between two systems is inside that noise. The user chose to record this instead of running
+3 more passes with Ollama restarted in between; that run is an open question.
+
 ## Consequences
 - Each holdout pass costs GPU time; the guard trades wall-clock time for temperature.
-- A 3-pass spread is not a confidence interval. It shows run-to-run noise; the paired bootstrap shows
-  issue-sampling noise. Both are reported.
+- The paired bootstrap CI is the uncertainty to read. The 3-pass spread came out at zero (see the finding
+  above), so it doesn't cover cross-session noise.
 - Draft quality rests on 10 human scores plus a model scorer; on a small n, agreement is a sanity check, not
   a measurement.
 - Subagent-backend numbers from M3 aren't comparable with these, and the report refuses to mix backends or
