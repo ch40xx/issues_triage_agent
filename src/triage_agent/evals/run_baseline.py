@@ -44,7 +44,9 @@ def git_state() -> dict[str, Any]:
         return subprocess.run(cmd, capture_output=True, text=True, check=False).stdout.strip()
 
     # list the files, not just a flag: a dirty tree is only a problem if code changed
-    changed = [line[3:] for line in run("git", "status", "--porcelain").splitlines()]
+    changed = [
+        line.split(maxsplit=1)[1] for line in run("git", "status", "--porcelain").splitlines()
+    ]
     return {
         "commit": run("git", "rev-parse", "HEAD"),
         "dirty": bool(changed),
