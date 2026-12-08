@@ -59,14 +59,22 @@ def item(conn: sqlite3.Connection, repo: str, row: dict) -> dict[str, Any]:
         "has_ask": row.get("draft_status") == "with_ask",
     }
     if row.get("duplicate_of") is not None:
-        orig = store.get_issue(conn, repo, row["duplicate_of"])
-        if orig is not None:
-            out["original"] = {
-                "number": orig.number,
-                "title": orig.title,
-                "body": clean_body(orig.body, ORIGINAL_CHARS),
-            }
+        out["original"] = original(conn, repo, row["duplicate_of"])
     return out
+
+
+def original(conn: sqlite3.Connection, repo: str, number: int) -> dict[str, Any]:
+    """Candidates come from the corpus (every earlier issue), not just the eval issues; a missing
+    original would leave the scorer unable to judge the match (first m5 export hit this)."""
+    found = conn.execute(
+        "SELECT title, body FROM corpus WHERE repo = ? AND number = ?", (repo, number)
+    ).fetchone()
+    if found is None:
+        issue = store.get_issue(conn, repo, number)
+        found = (issue.title, issue.body) if issue else None
+    if found is None:
+        raise LookupError(f"named original #{number} is in neither the corpus nor the store")
+    return {"number": number, "title": found[0], "body": clean_body(found[1], ORIGINAL_CHARS)}
 
 
 def _bit(value: Any, criterion: str, number: int, nullable: bool) -> int | None:

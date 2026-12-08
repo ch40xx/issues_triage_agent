@@ -55,6 +55,14 @@ def test_item_shows_the_named_original(conn):
     assert it["original"]["number"] == 1 and it["has_ask"] is False
 
 
+def test_original_found_in_corpus_only(conn):
+    store.upsert_corpus_issue(conn, issue(7, "old crash"))
+    row = {**ROWS[0], "duplicate_of": 7}
+    assert ds.item(conn, "r", row)["original"]["title"] == "old crash"
+    with pytest.raises(LookupError):
+        ds.item(conn, "r", {**ROWS[0], "duplicate_of": 99})
+
+
 def test_import_round_trip_and_rejects_unknown(conn, tmp_path):
     path = tmp_path / "s.jsonl"
     path.write_text(json.dumps({"number": 2, **SCORES}) + "\n")
