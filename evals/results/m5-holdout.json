@@ -1255,15 +1255,34 @@
      "rate": 0.4166666666666667,
      "n": 24
     }
+   },
+   "human": {
+    "n": 10,
+    "warranted": {
+     "rate": 0.9,
+     "n": 10
+    },
+    "accurate": {
+     "rate": 0.9,
+     "n": 10
+    },
+    "ask_adds_value": {
+     "rate": 1.0,
+     "n": 5
+    },
+    "sendable": {
+     "rate": 1.0,
+     "n": 10
+    }
    }
   },
   "human_agreement": {
    "claude-opus-5-5": {
-    "n": 0,
-    "warranted": null,
-    "accurate": null,
-    "ask_adds_value": null,
-    "sendable": null
+    "n": 10,
+    "warranted": 0.5,
+    "accurate": 0.7,
+    "ask_adds_value": 0.6,
+    "sendable": 0.5
    }
   }
  }

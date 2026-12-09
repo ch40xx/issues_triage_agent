@@ -72,7 +72,8 @@ about ±0.02 between two systems is inside that noise. The user chose to record 
 - Each holdout pass costs GPU time; the guard trades wall-clock time for temperature.
 - The paired bootstrap CI is the uncertainty to read. The 3-pass spread came out at zero (see the finding
   above), so it doesn't cover cross-session noise.
-- Draft quality rests on 10 human scores plus a model scorer; on a small n, agreement is a sanity check, not
-  a measurement.
+- Draft quality rests on 10 human scores. Agreement with the model scorer was low (warranted 0.50,
+  accurate 0.70, sendable 0.50; the human was far more lenient), so the model's rate over all 24 drafts is
+  reported but not relied on.
 - Subagent-backend numbers from M3 aren't comparable with these, and the report refuses to mix backends or
   model digests.

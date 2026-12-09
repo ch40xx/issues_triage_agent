@@ -1,8 +1,8 @@
 # Progress
 
 ## Current milestone
-M5 — Evals: done on `milestone-5-evals`, PR #6 open; the 10-draft human audit is still pending (see Handoff).
-M0–M4 are merged into `main`. Next: the audit, PR, then the M6/M7 plan.
+M5 — Evals: done on `milestone-5-evals`, PR #6 open (human draft audit included). M0–M4 are merged into
+`main`. Next: merge PR #6, then the M6/M7 plan.
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
@@ -87,16 +87,13 @@ M0–M4 are merged into `main`. Next: the audit, PR, then the M6/M7 plan.
   bootstrap on the F1 gap), `evals/draft_score.py` (rubric v1, export/import/audit, `draft_scores` table).
   Holdout, 3 seeded passes each (all identical): label macro-F1 0.55 vs 0.54 (gap CI −0.065 to +0.093),
   missing-info recall 0.41 vs 0.06 and precision 0.78 vs 0.50, duplicate recall 0.16 and false-duplicate
-  rate 0.12, 5,028 vs 917 tokens per issue, p50 3.8 s vs 0.8 s. Drafts: Claude scorer rates 10 of 24
-  sendable. Thinking on confirm rejected on dev (recall 0.31 → 0.21, 17 budget stops). Failure analysis in
+  rate 0.12, 5,028 vs 917 tokens per issue, p50 3.8 s vs 0.8 s. Drafts: human audit rates 10 of 10
+  sendable; the Claude scorer agrees on 5 of them (10 of 24 overall), so it isn't used as a stand-in. Thinking on confirm rejected on dev (recall 0.31 → 0.21, 17 budget stops). Failure analysis in
   `evals/results/m5-failures.md`. ADR 0013, `docs/learnings/m5-evals.md`.
 
 ## Handoff (2026-12-09, end of M5)
-- **State:** M5 is pushed on `milestone-5-evals`, PR #6 open (the user squash-merges). Still open, the user's step:
-  blind-score 10 drafts with `make draft-audit RESULTS=evals/results/agent-holdout-20261208T194321.json`.
-  Then rebuild the report (the `make report` line in the README, with the six holdout files listed in
-  `m5-holdout.md`), replace "Human audit of 10: pending" in the README with the agreement figures, and push
-  a follow-up commit. Push as before: `git -c 'credential.helper=!gh auth git-credential' push
+- **State:** M5 is pushed on `milestone-5-evals`, PR #6 open (the user squash-merges). The human draft
+  audit is done and in the report. Push as before: `git -c 'credential.helper=!gh auth git-credential' push
   https://github.com/ch40xx/issues_triage_agent.git <branch>`.
 - **Scores** are in `data/triage.sqlite` → `draft_scores` (run `agent-holdout-20261208T194321`, source
   `claude-opus-5-5`, 24 rows). The scorer's input/output files are in the job tmp dir, not the repo.
@@ -108,7 +105,7 @@ M0–M4 are merged into `main`. Next: the audit, PR, then the M6/M7 plan.
 - **Working style:** unchanged. The user approves each milestone plan; routine calls inside it are mine.
 
 ## Next
-- The 10-draft human audit (the user), then the PR for M5.
+- Merge PR #6 (the user).
 - M6 (MCP, stretch) or straight to M7 (ship): the user's call at planning.
 
 ## Open questions / pending decisions
@@ -118,7 +115,9 @@ M0–M4 are merged into `main`. Next: the audit, PR, then the M6/M7 plan.
   …) and keeps one original per cluster. Re-adjudicate on dev only, never on the holdout after the fact.
 - M5: missing-info only runs on predicted bugs; 5 of 10 holdout misses are bugs labelled feature/other.
   Running it on every issue changes decision Q13.
-- M5: the model's draft sentence adds value in only 2 of 12 drafts (Claude scorer). Drop it to save a call?
+- M5: human and Claude draft scorers agree on "sendable" for 5 of 10 (human: all 10 sendable). A clearer
+  rubric, or human-only scoring, before any draft-quality claim. #15356 was scored not warranted and not
+  accurate but sendable: check whether that's a slip.
 - M4: an incomplete run (model server died mid-run) can only be continued in code (`invoke(None, config)`);
   add a retry endpoint? The duplicate's shared detail can be uninformative (`-m` on #12166): minimum length?
   Label payloads are class names (`bug`), not pytest's GitHub label names: map them when a sandbox repo exists.

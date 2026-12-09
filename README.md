@@ -49,8 +49,9 @@ plus the failure analysis in [`m5-failures.md`](evals/results/m5-failures.md).
 - **Duplicates are capped by retrieval.** The real original is among the 3 retrieved candidates for 9 of 32
   pairs. Several "false" duplicates look like real duplicates that nobody marked; they're listed in the
   failure analysis and left as scored.
-- **Drafted replies:** a Claude scorer rated 10 of 24 holdout drafts sendable as is (rubric v1). Human
-  audit of 10: pending.
+- **Drafted replies:** a human blind-scored a fixed sample of 10 drafts and rated all 10 sendable as is
+  (rubric v1). A Claude scorer, on the same 10, agreed on "sendable" for only 5, so its stricter rate over all
+  24 (10 sendable) isn't a usable stand-in for a maintainer's judgement.
 - **Cost:** about 5.5× the tokens and 4.8× the GPU time of one prompt. No dollar figures: local, unpriced.
 - **Repeatability:** the three seeded passes in one Ollama session came out identical. An unseeded baseline
   pass of the same prompt nine hours earlier differed on 2 of 100 labels (macro-F1 0.56), so label gaps
