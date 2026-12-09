@@ -1,0 +1,13 @@
+# docker desktop (mac/windows), where host networking isn't the default:
+#   docker compose -f compose.yaml -f compose.bridge.yaml up -d --build
+# untested beyond /health on linux, where ufw drops bridge -> host traffic. ollama has to
+# listen beyond 127.0.0.1 (OLLAMA_HOST=0.0.0.0) for host.docker.internal to reach it
+services:
+  api:
+    network_mode: bridge
+    ports:
+      - "8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      LLM_BASE_URL: http://host.docker.internal:11434/v1
