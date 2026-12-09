@@ -60,5 +60,5 @@ docs: context7 before unfamiliar APIs
 - `make fetch` / `make split` — github issues → sqlite → temporal split + stats
 - `make label` / `make label-audit` — human missing-info labels (full queue / 20-issue audit). Model labels go through `label_missing --export/--import` with their `--source` recorded (ADR 0006)
 - `make eval-dev` / `make eval` — `SYSTEM=agent` (default) or `SYSTEM=baseline` on dev / holdout (holdout refuses until labels + audit exist). Rows are checkpointed; a stopped run continues with `run_eval --resume <dir>`
-- `BACKEND=local|subagent` on the eval targets — `subagent` = no GPU: the run queues requests and exits 3; `make answers-export`, one subagent per batch, `python -m triage_agent.llm.answers import ... --source subagent:<model>`, then resume (ADR 0011). `make answers-status` shows the queue
+- `BACKEND=local|subagent` on the eval targets — `subagent` = no GPU: the run queues requests and exits 3; `make answers-export`, one `eval-answerer` subagent per batch (Read/Write only: no Bash or MCP, so no route to the answer key), `python -m triage_agent.llm.answers import ... --source subagent:<model>`, then resume (ADR 0011). `make answers-status` shows the queue
 - later: `docker compose up` (M7)

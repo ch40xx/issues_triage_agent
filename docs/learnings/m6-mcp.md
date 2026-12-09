@@ -1,0 +1,37 @@
+# M6 — MCP server over the issue store
+
+## What was new
+- **MCP over stdio.** Claude Code starts the server as a subprocess (from `.mcp.json`) and speaks JSON-RPC
+  over its stdin/stdout. Stdout belongs to the protocol, so a single `print` breaks the session. Logs go to
+  stderr, and one test starts the real entry point over stdio to catch that.
+- **FastMCP.** A tool is a typed function plus a docstring: the type hints become the input schema, the
+  docstring becomes the description, and a pydantic return type becomes structured output. `ToolError` is
+  the error the calling model sees. Tests use `fastmcp.Client(server)` in memory, which runs the real
+  protocol with no subprocess, under `@pytest.mark.anyio` (anyio's pytest plugin was already installed).
+- **Annotations are promises; `mode=ro` is enforcement.** `read_only_hint` tells the client a tool doesn't
+  write, and nothing checks it. Opening SQLite with `file:…?mode=ro` makes writes fail. `CREATE … IF NOT
+  EXISTS` still works on a read-only connection when the table exists, so the retrievers' schema checks
+  didn't need changing.
+- **Subagents inherit MCP servers.** A Claude Code subagent with no `tools` field gets every tool of the
+  session, Bash and MCP included (checked in the Claude Code docs). That turned a convenience server into a
+  possible eval leak. See below.
+
+## What broke or surprised
+- **The plan leaked the answer key.** Before it was built, `get_issue` was going to return `duplicate_of` and
+  `state_reason`. That is the duplicate ground truth, readable by any eval subagent that inherited the
+  server. A note from a side agent caught it. The fix has two parts: no ground truth in any result, and an
+  `eval-answerer` agent that only has Read and Write. The second part closes an older gap too: the
+  general-purpose subagents that answered earlier eval batches had Bash and could have run `sqlite3` on the
+  store. Whether any of them did isn't recorded.
+- **`@mcp.tool` returns a `FunctionTool`, not the function** (fastmcp 4). `find_similar` couldn't call
+  `get_issue` directly; both now call a plain helper.
+- **fastmcp 4 sits on MCP SDK v2, which renamed the annotation fields** (`readOnlyHint` → `read_only_hint`).
+  The old names still work, but they raise a deprecation warning.
+- **A byte-hash test of a WAL database is flaky.** The checkpoint file's hash changed between runs even
+  though the server never wrote to it. The fixture's open writer connections fold their WAL into the main
+  file whenever they get garbage-collected. The test now compares `iterdump()` (the contents) instead.
+- **The retriever label was wrong on the stored-vector path.** `find_similar(number)` reported
+  `…:search_query`, but no query embedding ran. Found on the live check against the real store; it now
+  reports `…:stored`.
+- **`uv add fastmcp` took minutes** and added about 850 lock lines: fastmcp brings a CLI, HTTP transports and
+  auth along with the server.

@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 import openai
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -20,12 +20,13 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import BaseModel, model_validator
 
-from triage_agent.config import get_settings
+from triage_agent.config import REPO, get_settings
 from triage_agent.data import store
 from triage_agent.dups.index import DEFAULT_RECIPE
 from triage_agent.dups.search import EmbeddingRetriever
-from triage_agent.graph.actions import decision_errors, make_proposal
-from triage_agent.graph.build import RECURSION_LIMIT, build_graph
+from triage_agent.graph.actions import decision_errors
+from triage_agent.graph.build import build_graph
+from triage_agent.graph.runs import RunStatus, RunView, run_config, run_status, run_view
 from triage_agent.graph.state import Decision
 
 # message-only format: the llm client already emits one json object per line
@@ -33,9 +34,6 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 # httpx logs every request at info as plain text, which breaks the one-json-per-line log
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
-
-REPO = "pytest-dev/pytest"
-RunStatus = Literal["pending", "done", "incomplete"]
 
 
 @dataclass
@@ -81,17 +79,6 @@ class TriageRequest(BaseModel):
         return self
 
 
-class RunView(BaseModel):
-    run_id: str
-    status: RunStatus
-    issue: int | None
-    title: str
-    started_at: str
-    proposal: dict[str, Any] | None = None
-    decision: dict[str, Any] | None = None
-    applied: list[dict[str, Any]] = []
-
-
 _build_lock = threading.Lock()
 
 
@@ -112,34 +99,6 @@ def get_service(request: Request) -> Service:
 Svc = Annotated[Service, Depends(get_service)]
 
 
-def _config(run_id: str) -> dict:
-    return {"configurable": {"thread_id": run_id}, "recursion_limit": RECURSION_LIMIT}
-
-
-def _status(snapshot) -> RunStatus:
-    if snapshot.interrupts:
-        return "pending"
-    # stopped part-way (the model server died): the checkpoint holds every finished node. no
-    # values at all means no checkpoint yet (still starting, or died first), which is not "done"
-    return "incomplete" if snapshot.next or not snapshot.values else "done"
-
-
-def _view(svc: Service, run: dict) -> RunView:
-    snap = svc.graph.get_state(_config(run["run_id"]))
-    status = _status(snap)
-    if status == "pending":
-        proposal = snap.interrupts[0].value
-    else:
-        proposal = make_proposal(snap.values) if status == "done" else None
-    return RunView(
-        **run,
-        status=status,
-        proposal=proposal,
-        decision=snap.values.get("decision"),
-        applied=snap.values.get("applied", []),
-    )
-
-
 def _run_or_404(conn: sqlite3.Connection, run_id: str) -> dict:
     run = store.get_run(conn, run_id)
     if run is None:
@@ -150,7 +109,7 @@ def _run_or_404(conn: sqlite3.Connection, run_id: str) -> dict:
 
 def _invoke(svc: Service, run_id: str, payload: Any) -> None:
     try:
-        svc.graph.invoke(payload, _config(run_id))
+        svc.graph.invoke(payload, run_config(run_id))
     except openai.APIError as exc:
         # finished nodes are checkpointed; the run shows as incomplete instead of vanishing
         raise HTTPException(502, f"run {run_id} stopped: model call failed ({exc})") from exc
@@ -193,7 +152,7 @@ def create_app(service: Service | None = None) -> FastAPI:
                 store.add_run(conn, run_id, svc.repo, req.number, title)
                 logger.info(json.dumps({"event": "run_started", "run_id": run_id}))
                 _invoke(svc, run_id, inputs)
-            return _view(svc, _run_or_404(conn, run_id))
+            return run_view(svc.graph, _run_or_404(conn, run_id))
         finally:
             conn.close()
 
@@ -202,7 +161,9 @@ def create_app(service: Service | None = None) -> FastAPI:
         """Oldest first: the review queue has no timeout, so the oldest waits longest (Q11)."""
         conn = store.connect(svc.db_path)
         try:
-            views = [_view(svc, _run_or_404(conn, r["run_id"])) for r in store.all_runs(conn)]
+            views = [
+                run_view(svc.graph, _run_or_404(conn, r["run_id"])) for r in store.all_runs(conn)
+            ]
         finally:
             conn.close()
         return [v for v in views if status is None or v.status == status]
@@ -211,7 +172,7 @@ def create_app(service: Service | None = None) -> FastAPI:
     def get_run(run_id: str, svc: Svc) -> RunView:
         conn = store.connect(svc.db_path)
         try:
-            return _view(svc, _run_or_404(conn, run_id))
+            return run_view(svc.graph, _run_or_404(conn, run_id))
         finally:
             conn.close()
 
@@ -221,14 +182,14 @@ def create_app(service: Service | None = None) -> FastAPI:
         try:
             run = _run_or_404(conn, run_id)
             with svc.lock:
-                snap = svc.graph.get_state(_config(run_id))
-                if (status := _status(snap)) != "pending":
+                snap = svc.graph.get_state(run_config(run_id))
+                if (status := run_status(snap)) != "pending":
                     raise HTTPException(409, f"run {run_id} is {status}, not pending")
                 if errors := decision_errors(snap.interrupts[0].value, decision):
                     raise HTTPException(422, errors)
                 _invoke(svc, run_id, Command(resume=decision.model_dump()))
                 logger.info(json.dumps({"event": "decision_applied", "run_id": run_id}))
-            return _view(svc, run)
+            return run_view(svc.graph, run)
         finally:
             conn.close()
 

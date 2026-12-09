@@ -1,4 +1,4 @@
-.PHONY: install lint fmt test smoke run docker-build docker-run fetch fetch-corpus split label label-audit eval eval-dev index eval-retrieval answers-status answers-export report draft-audit
+.PHONY: install lint fmt test smoke run mcp docker-build docker-run fetch fetch-corpus split label label-audit eval eval-dev index eval-retrieval answers-status answers-export report draft-audit
 
 IMAGE := triage-agent
 # load .env only if it exists; uv errors on a missing --env-file
@@ -24,6 +24,10 @@ smoke:
 
 run:
 	uv run uvicorn triage_agent.api.main:app --reload --port 8000
+
+# m6: the read-only mcp server on stdio (claude code starts it itself from .mcp.json)
+mcp:
+	uv run python -m triage_agent.mcp_server
 
 docker-build:
 	docker build -t $(IMAGE) .

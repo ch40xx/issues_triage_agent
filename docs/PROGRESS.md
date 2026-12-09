@@ -1,8 +1,8 @@
 # Progress
 
 ## Current milestone
-M5 — Evals: done on `milestone-5-evals`, PR #6 open (human draft audit included). M0–M4 are merged into
-`main`. Next: merge PR #6, then the M6/M7 plan.
+M6 — MCP server: done on `milestone-6-mcp` (not pushed yet). M0–M5 are merged into `main`. Next: the
+user's live check from Claude Code, then PR, then the M7 plan.
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
@@ -11,7 +11,7 @@ M5 — Evals: done on `milestone-5-evals`, PR #6 open (human draft audit include
 - [x] M3 Duplicates + budgets: embedding index (time-filtered), find_duplicates + confirm node, per-run token budget
 - [x] M4 Human in the loop: draft node, interrupt, approval endpoints, checkpoint/resume test, idempotent apply to actions table
 - [x] M5 Evals: agent vs baseline on holdout, tokens/latency report in `evals/results/`, failure analysis
-- [ ] M6 MCP server (stretch): FastMCP over the issue store, used from Claude Code
+- [x] M6 MCP server (stretch): FastMCP over the issue store, used from Claude Code
 - [ ] M7 Ship: Docker Compose, README with real numbers only, architecture diagram, demo video
 
 ## Decisions (kickoff)
@@ -63,6 +63,16 @@ M5 — Evals: done on `milestone-5-evals`, PR #6 open (human draft audit include
 - After the runs, the user chose to write up "identical seeded passes" as a finding rather than run more
   passes across Ollama restarts. ADR 0013.
 
+## Decisions (M6)
+- The roadmap's 3 tools (`search_issues`, `get_issue`, `find_similar`), all read-only, with `mode=ro`
+  connections. The agent doesn't use the server (agent-via-MCP stays cut).
+- Experimental review queue (`list_pending_runs`, `get_run`) behind `TRIAGE_MCP_REVIEW=1`, added at the
+  user's request. No approve tool: deciding stays with a person in the HTTP API.
+- No ground truth in any result (labels, `state_reason`, duplicate marks): eval subagents inherit MCP
+  servers. Eval batches go to `.claude/agents/eval-answerer.md` (Read + Write only). Raised by a side
+  agent's note during implementation.
+- `find_similar(number)` ranks by the stored vector (no GPU); free text falls back to BM25. ADR 0014.
+
 ## Done
 - M0: FastAPI `/health`; `llm/client.py` (one JSON log line per call: tokens, reasoning chars, latency, est. cost; thinking off by default); unit tests with an injected fake client; `make smoke` live test; two-stage Dockerfile; Makefile; GitHub Actions CI (lint + tests). ADRs 0001–0003, `docs/learnings/m0-scaffold.md`.
 - M1: read-only GitHub fetcher, SQLite store, ground-truth rules, temporal split (`evals/splits/`), dataset stats, missing-info labelling (Claude + human audit, rubric v2), baseline on dev and holdout in `evals/results/`. ADRs 0004–0007, `docs/learnings/m1-data-baseline.md`.
@@ -91,25 +101,36 @@ M5 — Evals: done on `milestone-5-evals`, PR #6 open (human draft audit include
   sendable; the Claude scorer agrees on 5 of them (10 of 24 overall), so it isn't used as a stand-in.
   Thinking on confirm rejected on dev (recall 0.31 → 0.21, 17 budget stops). Failure analysis in
   `evals/results/m5-failures.md`. ADR 0013, `docs/learnings/m5-evals.md`.
+- M6: `mcp_server.py` (fastmcp 4, stdio), `.mcp.json`, `make mcp`, `EmbeddingRetriever.similar_to`,
+  `graph/runs.py` (run status/view shared by the API and MCP), `REPO` moved to `config.py`,
+  `eval-answerer` agent. 16 tests: in-memory tools, store unchanged after every tool, no ground truth,
+  stdio entry point, review queue behind the flag. Live read-only check on `data/triage.sqlite` (all 5 tools,
+  file hash unchanged). ADR 0014, `docs/learnings/m6-mcp.md`.
 
-## Handoff (2026-12-09, end of M5)
-- **State:** M5 is pushed on `milestone-5-evals`, PR #6 open (the user squash-merges). The human draft
-  audit is done and in the report. Push as before: `git -c 'credential.helper=!gh auth git-credential' push
-  https://github.com/ch40xx/issues_triage_agent.git <branch>`.
-- **Scores** are in `data/triage.sqlite` → `draft_scores` (run `agent-holdout-20261208T194321`, source
-  `claude-opus-5-5`, 24 rows; `human`, 10 rows). The scorer's input/output files are in the job tmp dir, not the repo.
-- **GPU:** local qwen was approved for the M5 runs only. The machine swaps when Firefox is open (14 GiB RAM,
-  ~13 GiB swap used during the first run); check `free -h` before long runs.
-- **Leftovers:** from the M4 manual check, `data/checkpoints.sqlite` holds 10 runs (9 pending) and `actions` has
-  2 rows for #12446; to reset, delete the checkpoint file and run `DELETE FROM actions; DELETE FROM runs;`.
-  The k = 10 queue under `data/llm_queue/20261208T151826/` is abandoned.
+## Handoff (2026-12-09, end of M6)
+- **State:** M6 is committed on `milestone-6-mcp`, not pushed. Push as before: `git -c
+  'credential.helper=!gh auth git-credential' push https://github.com/ch40xx/issues_triage_agent.git <branch>`
+  (ssh fetch/push fails here).
+- **Live check left for the user:** start `claude` in the repo and approve the `triage` server once
+  (`claude mcp list` showed it pending approval), then ask "find issues similar to #12446" and "what's waiting
+  for review?". Note anything odd in `docs/learnings/m6-mcp.md`.
+- **GPU:** local qwen was approved for the M5 runs only. The machine swaps when Firefox is open; check
+  `free -h` before long runs.
+- **Leftovers:** `data/checkpoints.sqlite` holds 10 M4 runs (9 pending); `list_pending_runs` shows them. To
+  reset, delete the checkpoint file and run `DELETE FROM actions; DELETE FROM runs;`. The k = 10 queue under
+  `data/llm_queue/20261208T151826/` is abandoned.
 - **Working style:** unchanged. The user approves each milestone plan; routine calls inside it are mine.
 
 ## Next
-- Merge PR #6 (the user).
-- M6 (MCP, stretch) or straight to M7 (ship): the user's call at planning.
+- The user's live check, then PR #7 for M6 (the user squash-merges).
+- M7 (ship): Docker Compose, README with real numbers only, architecture diagram, demo video.
 
 ## Open questions / pending decisions
+- M6: earlier `BACKEND=subagent` batches were answered by general-purpose subagents that had Bash and could
+  have read the store's labels. Nothing suggests they did, and no headline number comes from those runs (M5
+  ran on local qwen), but the M3 subagent dev numbers carry that caveat.
+- M6: `find_similar(number)` uses the document vector, so it can rank a little differently from the agent's
+  query-prefixed search for the same issue. Not measured.
 - M5: cross-session noise is measured on one baseline pair only (2 of 100 labels flipped). Restarting Ollama
   between passes would measure it properly (about 1 h of GPU).
 - M5: duplicate ground truth misses real duplicates (#14445 → #11115, #14079 → #13503, #13835 → #11874,
@@ -146,4 +167,5 @@ offline replay of stored judgements, JSONL checkpoint + resume, content-addresse
 LangGraph interrupt + Command(resume) + SqliteSaver checkpointer, idempotency keys, FastAPI app factory +
 Annotated dependencies,
 seeded sampling (`seed`), paired bootstrap on a metric gap, pre-registered decision rules, GPU-temperature
-guard with hysteresis
+guard with hysteresis, MCP over stdio + FastMCP tools/annotations + in-memory client tests, SQLite
+`mode=ro`, subagent tool scoping
