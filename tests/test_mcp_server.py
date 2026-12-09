@@ -135,6 +135,18 @@ async def test_unknown_issue_is_a_tool_error(db, number):
         await call(server(db), "find_similar", number=number, earlier_only=False)
 
 
+def crashing_embed(texts, *, model):
+    raise RuntimeError("boom at /home/secret/triage.sqlite")
+
+
+@pytest.mark.anyio
+async def test_unexpected_errors_reach_the_client_masked(db):
+    # a crash that isn't a ToolError must not carry its text (paths, sql, versions) to the model
+    with pytest.raises(ToolError) as err:
+        await call(server(db, embed_fn=crashing_embed), "find_similar", text="fixture")
+    assert "secret" not in str(err.value) and "boom" not in str(err.value)
+
+
 @pytest.mark.anyio
 async def test_a_path_with_uri_characters_opens_the_right_file(db, tmp_path):
     # a raw "?" or "#" in a sqlite uri starts its query/fragment: another file gets opened
