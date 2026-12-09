@@ -61,10 +61,10 @@ as `/health`.
 ```mermaid
 flowchart LR
   person([maintainer]) -->|"POST /triage, /runs/{id}/decision"| api[FastAPI]
-  api --> graph[LangGraph triage graph]
-  graph -->|chat + embeddings| ollama[("Ollama on the host<br/>qwen3.5:9b, nomic-embed-text")]
-  graph --> store[("triage.sqlite<br/>issues, corpus, embeddings,<br/>runs, actions")]
-  graph --> ckpt[("checkpoints.sqlite<br/>paused runs")]
+  api --> agent[LangGraph triage graph]
+  agent -->|chat + embeddings| ollama[("Ollama on the host<br/>qwen3.5:9b, nomic-embed-text")]
+  agent --> store[("triage.sqlite<br/>issues, corpus, embeddings,<br/>runs, actions")]
+  agent --> ckpt[("checkpoints.sqlite<br/>paused runs")]
   cc([Claude Code]) -->|stdio| mcp["MCP server<br/>(read-only)"] --> store
   gh([GitHub API]) -->|"make fetch / fetch-corpus<br/>(read-only token)"| store
 ```
