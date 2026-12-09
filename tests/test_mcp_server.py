@@ -1,6 +1,7 @@
 """The mcp server through a real client: in memory for the tools, over stdio for the entry point."""
 
 import hashlib
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -21,6 +22,9 @@ from triage_agent.dups.index import DEFAULT_RECIPE, RECIPES, build_embeddings, b
 from triage_agent.mcp_server import BODY_CAP, MAX_RESULTS, create_server, read_only
 
 ROADMAP_TOOLS = {"search_issues", "get_issue", "find_similar"}
+# exact field sets: a renamed leak (`dup_of`, `labels`) fails here, not just the known names
+ISSUE_FIELDS = {"number", "title", "state", "created_at", "url", "body", "body_truncated"}
+HIT_FIELDS = {"number", "title", "state", "created_at", "url", "snippet", "score"}
 REVIEW_TOOLS = {"list_pending_runs", "get_run"}
 
 
@@ -47,6 +51,25 @@ def db(tmp_path) -> str:
     # #4 was closed as a duplicate of #1: ground truth the server must never show
     conn.execute("UPDATE corpus SET state_reason='duplicate' WHERE number=4")
     store.upsert_duplicate(conn, REPO, 4, 1, "graphql")
+    # and a maintainer label + issue type for it in the labelled set
+    store.upsert_issue(
+        conn,
+        store.Issue(
+            repo=REPO,
+            number=4,
+            title="fixture teardown order",
+            body="fixture again",
+            state="closed",
+            state_reason="duplicate",
+            created_at="2020-04-01T00:00:00Z",
+            closed_at="2020-05-01T00:00:00Z",
+            author="someone",
+            author_type="User",
+            author_association="NONE",
+            labels=("type: question",),
+            issue_type="Bug",
+        ),
+    )
     conn.commit()
     build_embeddings(conn, REPO, RECIPES[DEFAULT_RECIPE], model="m", embed_fn=fake_embed)
     build_fts(conn, REPO)
@@ -76,13 +99,24 @@ async def test_only_the_three_read_only_tools_by_default(db):
 
 
 @pytest.mark.anyio
-async def test_get_issue_shows_text_but_no_ground_truth(db):
-    issue = await call(server(db), "get_issue", number=4)
+async def test_no_tool_shows_ground_truth(db):
+    # #4's duplicate mark, close reason, label and issue type are the eval answer key (ADR 0014)
+    srv = server(db)
+    issue = await call(srv, "get_issue", number=4)
     assert issue["title"] == "fixture teardown order"
     assert issue["url"] == f"https://github.com/{REPO}/issues/4"
-    # the duplicate mark and close reason are the eval answer key (ADR 0014)
-    assert "duplicate" not in str(issue)
-    assert "state_reason" not in issue and "duplicate_of" not in issue
+    assert set(issue) == ISSUE_FIELDS
+    results = [
+        await call(srv, "search_issues", query="fixture teardown"),
+        await call(srv, "find_similar", number=4, earlier_only=False),
+        await call(srv, "find_similar", number=1, earlier_only=False),
+        await call(srv, "find_similar", text="fixture"),
+    ]
+    for result in results:
+        assert set(result) == {"retriever", "hits"}
+        assert all(set(h) == HIT_FIELDS for h in result["hits"])
+    for leak in ("duplicate", "question", "Bug"):
+        assert leak not in str([issue, *results])
 
 
 @pytest.mark.anyio
@@ -92,9 +126,23 @@ async def test_get_issue_caps_the_body(db):
 
 
 @pytest.mark.anyio
-async def test_unknown_issue_is_a_tool_error(db):
-    with pytest.raises(ToolError, match="#999 is not in the store"):
-        await call(server(db), "get_issue", number=999)
+@pytest.mark.parametrize("number", [999, 0, -1, 2**63, 2**70])
+async def test_unknown_issue_is_a_tool_error(db, number):
+    # 2**63 doesn't fit sqlite's integer: it once leaked "Python int too large..." (black-box)
+    with pytest.raises(ToolError, match=f"#{number} is not in the store"):
+        await call(server(db), "get_issue", number=number)
+    with pytest.raises(ToolError, match=f"#{number} is not in the store"):
+        await call(server(db), "find_similar", number=number, earlier_only=False)
+
+
+@pytest.mark.anyio
+async def test_a_path_with_uri_characters_opens_the_right_file(db, tmp_path):
+    # a raw "?" or "#" in a sqlite uri starts its query/fragment: another file gets opened
+    odd = tmp_path / "we?ird #dir %41" / "triage.sqlite"
+    odd.parent.mkdir()
+    shutil.copy(db, odd)
+    issue = await call(server(str(odd)), "get_issue", number=1)
+    assert issue["title"] == "fixture scope is wrong"
 
 
 @pytest.mark.anyio
@@ -129,9 +177,17 @@ async def test_find_similar_by_text_embeds_or_falls_back_to_keywords(db):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("args", [{}, {"number": 1, "text": "fixture"}])
-async def test_find_similar_needs_exactly_one_query(db, args):
-    with pytest.raises(ToolError, match="exactly one"):
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        ({}, "exactly one"),
+        ({"number": 1, "text": "fixture"}, "exactly one"),
+        ({"text": "  "}, "empty"),
+        ({"number": 1, "k": 0}, "at least one"),
+    ],
+)
+async def test_find_similar_rejects_bad_queries(db, args, error):
+    with pytest.raises(ToolError, match=error):
         await call(server(db), "find_similar", **args)
 
 
@@ -175,6 +231,7 @@ def queue(tmp_path):
     conn = store.connect(paths.actions)
     store.add_run(conn, "run-1", SERVED_REPO, 99, "fixture teardown crashes")
     store.add_run(conn, "run-2", SERVED_REPO, 98, "fixture teardown crashes")
+    store.add_run(conn, "run-other", "someone/else", 1, "another repo's run")
     conn.close()
     started(paths, run_id="run-1")
     graph, cfg, _ = started(paths, run_id="run-2", number=98)
@@ -223,9 +280,22 @@ async def test_get_run_shows_a_decided_run(queue):
 
 
 @pytest.mark.anyio
-async def test_unknown_run_is_a_tool_error(queue):
-    with pytest.raises(ToolError, match="no run nope"):
-        await call(review_server(queue), "get_run", run_id="nope")
+@pytest.mark.parametrize("run_id", ["nope", "run-other"])
+async def test_unknown_or_other_repo_run_is_a_tool_error(queue, run_id):
+    with pytest.raises(ToolError, match=f"no run {run_id}"):
+        await call(review_server(queue), "get_run", run_id=run_id)
+
+
+@pytest.mark.anyio
+async def test_an_empty_checkpoint_db_is_an_empty_queue(queue, tmp_path):
+    # the saver would create its tables first, which a read-only connection refuses
+    empty = tmp_path / "empty.sqlite"
+    empty.touch()
+    srv = create_server(queue.actions, repo=SERVED_REPO, checkpoint_db=empty, review=True)
+    assert (await call(srv, "list_pending_runs"))["result"] == []
+    with pytest.raises(ToolError, match="no checkpoint yet"):
+        await call(srv, "get_run", run_id="run-1")
+    assert empty.stat().st_size == 0
 
 
 @pytest.mark.anyio

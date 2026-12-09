@@ -20,9 +20,11 @@
 - **The plan leaked the answer key.** Before it was built, `get_issue` was going to return `duplicate_of` and
   `state_reason`. That is the duplicate ground truth, readable by any eval subagent that inherited the
   server. A note from a side agent caught it. The fix has two parts: no ground truth in any result, and an
-  `eval-answerer` agent that only has Read and Write. The second part closes an older gap too: the
+  `eval-answerer` agent that only has Read and Write. The second part narrows an older gap: the
   general-purpose subagents that answered earlier eval batches had Bash and could have run `sqlite3` on the
-  store. Whether any of them did isn't recorded.
+  store. Whether any of them did isn't recorded. It only narrows it: the code review pointed out that
+  Read can still open `evals/results/*.json`, where gold labels sit next to each prediction. The first
+  docs said "no route to the answer key"; they now say what is enforced and what is only instructed.
 - **`@mcp.tool` returns a `FunctionTool`, not the function** (fastmcp 4). `find_similar` couldn't call
   `get_issue` directly; both now call a plain helper.
 - **fastmcp 4 sits on MCP SDK v2, which renamed the annotation fields** (`readOnlyHint` → `read_only_hint`).
@@ -40,12 +42,28 @@
 - `get_issue` and `find_similar` answered from a real session. For #12446 (8.2.0 calls `@property`s during
   unittest collection), the top stored-vector hit was #2234 ("Python properties on test classes are executed
   during test collection"), the issue the agent's confirm step also picked on dev.
-- **The scores sit in a narrow band.** The five hits were within about 0.02 of each other, and the real match
-  beat an unrelated issue by a hair. One example, but it agrees with the threshold sweep in ADR 0009
+- **The scores sit in a narrow band.** The five hits' scores were close together, and the real match beat an
+  unrelated issue by a hair. One example, but it agrees with the threshold sweep in ADR 0009
   (`dup-threshold-dev-20261208T152240.json`): raising τ removes real and false duplicates at about the same
   rate. Similarity ranks candidates; it doesn't decide them. That's the confirm step's job.
 - **All hits were from 2017–2019, although #12446 is from 2024.** Checked against the agent's own
   query-vector candidates for #12446 in `agent-dev-20261208T170153.json`: #5136, #2234, #6082, from the same
   years. So old neighbours are what the index holds for this issue, not an artefact of the stored vector.
-  The two rankings share 2 of their top 3, in a different order. That's one data point for the open
-  question in PROGRESS.md, not a measurement.
+  The two rankings overlap, in a different order. That's one anecdote for the open question in PROGRESS.md,
+  not a measurement.
+
+## Review and black-box testing (before the PR)
+A Sonnet code reviewer read the diff. A black-box tester got only ADR 0014 and the README, and drove the real
+server over stdio against copies of the real databases (about 250 calls; harness in the session's
+scratchpad, not the repo). The tester found no spec violation. Together they found:
+- **An unescaped sqlite URI.** `f"file:{path}?mode=ro"` opens a different file when the path holds `?` or
+  `#`, and fails on `%`. The existence check passed on the real path, so the error was misleading. Now
+  `Path.resolve().as_uri()`.
+- **An empty checkpoint db broke the review queue.** `SqliteSaver` creates its tables on first use, and a
+  read-only connection refuses that. A missing file was handled; an empty one wasn't.
+- **Raw internals in errors.** fastmcp passes exception text through by default, e.g. "Python int too large
+  to convert to SQLite INTEGER" for issue numbers ≥ 2^63 (black-box). Now numbers are range-checked and
+  `mask_error_details=True` masks anything that isn't a `ToolError`.
+- **The ground-truth test was too narrow.** It checked known key names on one tool. It now asserts exact
+  field sets on every issue tool, with a label and issue type planted in the fixture.
+Each new test was checked by restoring the old code: all four fail on it.

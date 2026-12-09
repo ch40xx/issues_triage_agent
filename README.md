@@ -185,8 +185,9 @@ make draft-audit RESULTS=evals/results/agent-holdout-<ts>.json     # blind-score
 Evals print progress as they go and keep finished rows, so a stopped run continues with
 `run_eval --resume <dir>`. `make eval-dev BACKEND=subagent` runs without the GPU: Claude Code subagents answer
 the model's requests in batches (`make answers-export`, then import), which puts a different model under
-test. Batches go to the `eval-answerer` subagent, which only has Read and Write, so it can't reach the answer
-key in the issue store. See [ADR 0011](docs/adr/0011-eval-runs-and-backends.md).
+test. Batches go to the `eval-answerer` subagent, which has only Read and Write: no
+shell, no MCP. Its Read isn't limited to certain paths, so staying away from the answer key in `data/` and
+`evals/results/` relies on its instructions ([ADR 0014](docs/adr/0014-mcp-server.md)). See [ADR 0011](docs/adr/0011-eval-runs-and-backends.md).
 
 Configuration is through environment variables; see `.env.example`.
 

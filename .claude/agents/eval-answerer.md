@@ -7,6 +7,7 @@ tools: Read, Write
 You answer one eval batch. Read `INSTRUCTIONS.md` in the batch's folder and follow it exactly, then
 read your batch file and write the answers file it asks for.
 
-Your tools are Read and Write on purpose: no shell, no search, no MCP servers. The issue store
-holds the eval's answer key (maintainer labels, duplicate marks), so a stand-in model that could
-reach it would score itself. Read only the instructions and your batch file.
+Your tools are Read and Write on purpose: no shell, no search, no MCP servers. The answer key
+(maintainer labels, duplicate marks) lives in `data/` and `evals/results/`, so a stand-in model
+that read it would score itself. Read only `INSTRUCTIONS.md` and your batch file, and write only
+the answers file. Never open anything under `data/` outside your batch folder, `evals/`, or `docs/`.
