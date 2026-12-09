@@ -6,6 +6,7 @@ uv run python -m triage_agent.evals.run_eval --system agent --split dev --limit 
 
 import argparse
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -26,6 +27,7 @@ from triage_agent.data.split import load_split, split_path
 from triage_agent.dups.index import DEFAULT_RECIPE
 from triage_agent.dups.search import EmbeddingRetriever
 from triage_agent.evals import metrics
+from triage_agent.evals.gpu_guard import GpuGuard
 from triage_agent.evals.meta import git_state, model_digest
 from triage_agent.evals.retrieval import eval_pairs
 from triage_agent.graph import build as agent
@@ -33,6 +35,8 @@ from triage_agent.graph import build as agent
 RESULTS_DIR = Path("evals/results")
 # rows of a run in progress; removed once the results file is written (gitignored)
 PARTIAL_DIR = RESULTS_DIR / ".partial"
+# set by main() for local runs; module-level so evaluate()/evaluate_duplicates() needn't thread it
+GUARD: GpuGuard | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +246,8 @@ def run_rows(
     pending = []
     try:
         for i, n in enumerate(todo, 1):
+            if GUARD:
+                GUARD.wait()
             try:
                 row = make_row(n)
             except RowPending:
@@ -504,6 +510,8 @@ def main() -> None:
     parser.add_argument("--token-budget", type=int, default=agent.RUN_TOKEN_BUDGET)
     parser.add_argument("--confirm-thinking", action="store_true")
     parser.add_argument("--skip-dups", action="store_true", help="label set only")
+    parser.add_argument("--seed", type=int, default=None, help="sampler seed (local backend)")
+    parser.add_argument("--no-gpu-guard", action="store_true")
     parser.add_argument(
         "--allow-unlabeled",
         action="store_true",
@@ -518,7 +526,9 @@ def main() -> None:
     resume = args.resume
     if resume:
         saved = json.loads((resume / "run.json").read_text())
-        args = argparse.Namespace(**saved["args"], resume=resume)
+        # parser defaults first: runs saved before a flag existed still resume
+        args = argparse.Namespace(**{**vars(parser.parse_args([])), **saved["args"]})
+        args.resume = resume
         # rows from two prompt versions in one results file would measure neither
         if saved["prompt_sha256"] != PROMPT_HASHES[args.system]():
             parser.error("prompts changed since that run started; start a new run instead")
@@ -535,7 +545,14 @@ def main() -> None:
     if blockers and not args.allow_unlabeled:
         parser.error("; ".join(blockers))
 
+    if args.seed is not None:
+        os.environ["LLM_SEED"] = str(args.seed)  # the client reads it per call
     settings = get_settings()
+    global GUARD
+    if settings.llm_backend == "local" and not args.no_gpu_guard:
+        GUARD = GpuGuard()
+        if GUARD.read_temp() is None:
+            print("warning: gpu guard can't read a temperature; running unguarded", file=sys.stderr)
     t0 = time.perf_counter()
     if resume:
         rows_dir, started = resume, datetime.fromisoformat(saved["started_at"])
@@ -613,6 +630,8 @@ def main() -> None:
             # stored answers carry no timing: latency figures are only real for the local backend
             "latency_measured": settings.llm_backend == "local",
             "temperature": 0.0,
+            "seed": settings.llm_seed,
+            "gpu_guard": GUARD.summary() if GUARD else None,
             # per llm node; only confirm_duplicate can turn it on, and only as an experiment
             "thinking": {"confirm_duplicate": args.confirm_thinking}
             if args.system == "agent"

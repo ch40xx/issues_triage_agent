@@ -1,8 +1,8 @@
 # Progress
 
 ## Current milestone
-M4 — Human in the loop: done on `milestone-4-human-in-loop`, PR #5 open (squash-merge is the user's). M0–M3 are merged into
-`main`. Next: M5 plan (evals on the holdout).
+M5 — Evals: done on `milestone-5-evals`, PR #6 open (human draft audit included). M0–M4 are merged into
+`main`. Next: merge PR #6, then the M6/M7 plan.
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
@@ -10,7 +10,7 @@ M4 — Human in the loop: done on `milestone-4-human-in-loop`, PR #5 open (squas
 - [x] M2 Graph core: state schema, classify + missing-info nodes, pydantic structured output, max-step limit, needs-human route
 - [x] M3 Duplicates + budgets: embedding index (time-filtered), find_duplicates + confirm node, per-run token budget
 - [x] M4 Human in the loop: draft node, interrupt, approval endpoints, checkpoint/resume test, idempotent apply to actions table
-- [ ] M5 Evals: agent vs baseline on holdout, tokens/latency report in `evals/results/`, failure analysis
+- [x] M5 Evals: agent vs baseline on holdout, tokens/latency report in `evals/results/`, failure analysis
 - [ ] M6 MCP server (stretch): FastMCP over the issue store, used from Claude Code
 - [ ] M7 Ship: Docker Compose, README with real numbers only, architecture diagram, demo video
 
@@ -54,6 +54,15 @@ M4 — Human in the loop: done on `milestone-4-human-in-loop`, PR #5 open (squas
 - SqliteSaver in `data/checkpoints.sqlite`, thread_id = run_id; a `runs` table lists runs, status is read
   from the checkpoint. The subagent backend can't serve requests (503). ADR 0012.
 
+## Decisions (M5 planning)
+- Headline on local qwen for both systems, under a GPU guard (pause ≥ 80 °C, resume ≤ 70 °C). The user chose
+  this over the subagent backend.
+- 3 seeded passes per system; drafts scored by a Claude subagent, plus a human blind audit of 10.
+- One experiment, thinking on confirm, on dev under a rule written before the runs: rejected. Reason field,
+  k = 10 and 3-sample agreement deferred.
+- After the runs, the user chose to write up "identical seeded passes" as a finding rather than run more
+  passes across Ollama restarts. ADR 0013.
+
 ## Done
 - M0: FastAPI `/health`; `llm/client.py` (one JSON log line per call: tokens, reasoning chars, latency, est. cost; thinking off by default); unit tests with an injected fake client; `make smoke` live test; two-stage Dockerfile; Makefile; GitHub Actions CI (lint + tests). ADRs 0001–0003, `docs/learnings/m0-scaffold.md`.
 - M1: read-only GitHub fetcher, SQLite store, ground-truth rules, temporal split (`evals/splits/`), dataset stats, missing-info labelling (Claude + human audit, rubric v2), baseline on dev and holdout in `evals/results/`. ADRs 0004–0007, `docs/learnings/m1-data-baseline.md`.
@@ -74,48 +83,57 @@ M4 — Human in the loop: done on `milestone-4-human-in-loop`, PR #5 open (squas
   (confirmed with `docker run`), model error on the draft sentence → template only. Known and left open: one
   sentence not enforced; a budget stop hides the label / drops a duplicate confirmed mid-loop (ADR 0010
   wording vs M3 code).
+- M5: `LLM_SEED`/`--seed`, GPU guard, `evals/report.py` (`make report` → `m5-holdout.{md,json}`, paired
+  bootstrap on the F1 gap), `evals/draft_score.py` (rubric v1, export/import/audit, `draft_scores` table).
+  Holdout, 3 seeded passes each (all identical): label macro-F1 0.55 vs 0.54 (gap CI −0.065 to +0.093),
+  missing-info recall 0.41 vs 0.06 and precision 0.78 vs 0.50, duplicate recall 0.16 and false-duplicate
+  rate 0.12, 5,028 vs 917 tokens per issue, p50 3.8 s vs 0.8 s. Drafts: human audit rates 10 of 10
+  sendable; the Claude scorer agrees on 5 of them (10 of 24 overall), so it isn't used as a stand-in.
+  Thinking on confirm rejected on dev (recall 0.31 → 0.21, 17 budget stops). Failure analysis in
+  `evals/results/m5-failures.md`. ADR 0013, `docs/learnings/m5-evals.md`.
 
-## Handoff (2026-12-08, end of M4)
-- **State:** M4 is pushed on `milestone-4-human-in-loop`, PR #5 open; the user squash-merges it. Then
-  M5 branches off updated `main`. Push with `git -c 'credential.helper=!gh auth git-credential' push
-  https://github.com/ch40xx/issues_triage_agent.git <branch>` (SSH key needs a passphrase; fetch the same way).
-- **Local leftovers from the manual check:** `data/checkpoints.sqlite` holds 10 runs; 9 are still pending
-  (`GET /runs?status=pending` after `make run`), useful for trying the approval flow. `data/triage.sqlite`
-  gained the `actions` table with 2 rows (issue 12446) and the `runs` table. Delete the checkpoint file and
-  `DELETE FROM actions; DELETE FROM runs;` to reset.
-- **The paused k = 10 experiment can't resume on M4 code:** the draft prompt changed the agent's
-  `prompt_sha256`, and `run_eval --resume` refuses. Finish it from the M3 merge commit (`ae322df`, e.g. a
-  worktree) or restart it on M4 code (it then also queues draft requests). Batches and rows dir as before:
-  `data/llm_queue/20261208T151826/`, `evals/results/.partial/agent-dev-20261208T151711`.
-- **GPU:** don't run local-model evals without asking; the default for evals is `BACKEND=subagent`. The M4
-  manual check made ~60 local calls (GPU peaked at 67 °C). Spawning subagents spends the user's Claude plan:
-  ask before anything big.
-- **Data:** `data/triage.sqlite`, `data/llm_answers.sqlite`, `data/checkpoints.sqlite` are local, gitignored.
-- **Working style:** the user approves each milestone plan. Inside an approved plan, make routine calls
-  yourself and say what you decided.
+## Handoff (2026-12-09, end of M5)
+- **State:** M5 is pushed on `milestone-5-evals`, PR #6 open (the user squash-merges). The human draft
+  audit is done and in the report. Push as before: `git -c 'credential.helper=!gh auth git-credential' push
+  https://github.com/ch40xx/issues_triage_agent.git <branch>`.
+- **Scores** are in `data/triage.sqlite` → `draft_scores` (run `agent-holdout-20261208T194321`, source
+  `claude-opus-5-5`, 24 rows; `human`, 10 rows). The scorer's input/output files are in the job tmp dir, not the repo.
+- **GPU:** local qwen was approved for the M5 runs only. The machine swaps when Firefox is open (14 GiB RAM,
+  ~13 GiB swap used during the first run); check `free -h` before long runs.
+- **Leftovers:** from the M4 manual check, `data/checkpoints.sqlite` holds 10 runs (9 pending) and `actions` has
+  2 rows for #12446; to reset, delete the checkpoint file and run `DELETE FROM actions; DELETE FROM runs;`.
+  The k = 10 queue under `data/llm_queue/20261208T151826/` is abandoned.
+- **Working style:** unchanged. The user approves each milestone plan; routine calls inside it are mine.
 
 ## Next
-- Squash-merge PR #5 (the user).
-- M5 plan (plan mode): agent vs baseline on the holdout on one backend, tokens/latency per node (now including
-  `draft_reply`), a scored rubric for drafts, failure analysis.
+- Merge PR #6 (the user).
+- M6 (MCP, stretch) or straight to M7 (ship): the user's call at planning.
 
 ## Open questions / pending decisions
+- M5: cross-session noise is measured on one baseline pair only (2 of 100 labels flipped). Restarting Ollama
+  between passes would measure it properly (about 1 h of GPU).
+- M5: duplicate ground truth misses real duplicates (#14445 → #11115, #14079 → #13503, #13835 → #11874,
+  …) and keeps one original per cluster. Re-adjudicate on dev only, never on the holdout after the fact.
+- M5: missing-info only runs on predicted bugs; 5 of 10 holdout misses are bugs labelled feature/other.
+  Running it on every issue changes decision Q13.
+- M5: human and Claude draft scorers agree on "sendable" for 5 of 10. The human said yes to every criterion
+  on all 10, so rubric v1 doesn't separate good drafts from weak ones for a human scorer. Sharper criteria
+  (or a 1–3 scale) before any draft-quality claim. (#15356 was re-scored after a keying slip.)
 - M4: an incomplete run (model server died mid-run) can only be continued in code (`invoke(None, config)`);
   add a retry endpoint? The duplicate's shared detail can be uninformative (`-m` on #12166): minimum length?
   Label payloads are class names (`bug`), not pytest's GitHub label names: map them when a sandbox repo exists.
 - Which k? On qwen, k = 1 → 3 trades recall 0.28 → 0.33 for false duplicates 0.13 → 0.16. The k = 10 replay
-  is paused (Handoff). Thinking for confirm is deferred to M5.
-- Subagent-backend numbers measure Claude, not qwen: before any agent-vs-baseline claim, run the baseline on
-  the same backend (M5). The project CLAUDE.md still says "one local model for every step"; ADR 0011 changes
-  that for evals.
+  was abandoned in M5 (can't resume on M4 code). Holdout hit@3 is 0.28, so retrieval caps recall.
+- The project CLAUDE.md still says "one local model for every step"; ADR 0011 allows the subagent backend for
+  evals, but the M5 headline ran on local qwen.
 - Rank fusion was only prototyped (no recorded result). Add it to `evals.retrieval` if retrieval gets revisited.
 - `GraphRecursionError` fallback in `triage()` drops the usages spent so far (pre-existing; small).
 - Baseline weak spots (holdout results file): `other` recall 0.18 (mostly called `bug`), docs recall 0.45, and missing-info almost never flagged (1 of 44 bugs). Missing-info criterion 3 (pytest version) is checkable with a regex: deterministic node in M2?
 - Human/Claude labeller disagreements under v2 (12647, 13770, 13965, 14456, 15005): two are pytest's own dev checkout counted as a version. Worth a rubric note if missing-info becomes a headline metric.
 - Container → host Ollama: keep `--network host`, or add a ufw rule for `docker0` → 11434? Matters for Compose in M7.
 - Decided in M2: explicit `needs_human` output. 3-sample agreement is deferred to an M5 experiment.
-- Ollama at temperature 0 isn't repeatable across sessions (#11346 flipped between bug and docs). M5: run each system 3×, report the spread, and try the `seed` request parameter.
-- `bug` recall dropped (0.97 → 0.86) as `other` recall rose. Could a short reason field before the label help? An M5 experiment; costs tokens.
+- `bug` recall dropped (0.97 → 0.86) as `other` recall rose. Could a short reason field before the label help?
+  Deferred from M5; m5-failures.md suggests the ceiling is the ground truth, not the prompt.
 - The model labeller saw bodies cut at 4,000 characters; #12849's version sat past the cut. Re-label with full bodies before any final missing-info claim?
 
 ## Comfortable with
@@ -126,4 +144,6 @@ FastAPI + TestClient, uvicorn, OpenAI-compatible chat API + usage, reasoning tok
 search, SQLite FTS5/BM25, hit@k/MRR + paired bootstrap, reciprocal rank fusion, loops in a LangGraph graph,
 offline replay of stored judgements, JSONL checkpoint + resume, content-addressed answer store,
 LangGraph interrupt + Command(resume) + SqliteSaver checkpointer, idempotency keys, FastAPI app factory +
-Annotated dependencies
+Annotated dependencies,
+seeded sampling (`seed`), paired bootstrap on a metric gap, pre-registered decision rules, GPU-temperature
+guard with hysteresis

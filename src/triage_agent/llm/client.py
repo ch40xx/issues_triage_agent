@@ -147,6 +147,8 @@ def chat(
         kwargs["reasoning_effort"] = "none"
     if response_format is not None:
         kwargs["response_format"] = response_format
+    if settings.llm_seed is not None:
+        kwargs["seed"] = settings.llm_seed
 
     start = time.perf_counter()
     try:

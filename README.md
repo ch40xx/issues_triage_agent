@@ -5,9 +5,9 @@ label, flags missing reproduction info, suggests likely duplicates and drafts a 
 every write. It is evaluated against maintainer labels on a held-out set of real issues and compared with a
 single-prompt baseline.
 
-**Status:** Milestones 2–4 are done: classification, missing-info detection, duplicate search with a per-run
-token budget, and a drafted reply that waits for a maintainer's approval before anything is written. The agent
-hasn't been run on the holdout yet; that's M5.
+**Status:** Milestones 2–5 are done: classification, missing-info detection, duplicate search with a per-run
+token budget, a drafted reply that waits for a maintainer's approval, and the agent-vs-baseline evaluation on
+the holdout (below). Next: packaging (Docker Compose, architecture diagram, demo).
 
 ## Dataset
 
@@ -21,21 +21,44 @@ The missing-info ground truth covers the 44 holdout bugs. It uses a rubric based
 (ADR 0007). A Claude labeller produced the labels; a human blind-labelled a 20-issue audit sample, and human
 labels take priority where they exist. Human and Claude agreed on 14 of the 19 audited issues (one was skipped).
 
-## Baseline: one prompt, `qwen3.5:9b`, holdout (n = 100)
+## Result: agent vs one prompt on the holdout (M5)
 
-Source: [`evals/results/baseline-holdout-20261208T101026.json`](evals/results/baseline-holdout-20261208T101026.json)
+Both systems use `qwen3.5:9b` locally, on the same 100 holdout issues, with 3 seeded passes each. Source:
+[`evals/results/m5-holdout.md`](evals/results/m5-holdout.md) (generated from the six results files it lists),
+plus the failure analysis in [`m5-failures.md`](evals/results/m5-failures.md).
 
-| Metric | Value |
-|---|---|
-| Label accuracy | 0.65 |
-| Label macro-F1 (95% bootstrap CI) | 0.56 (0.46–0.66) |
-| `other` recall | 0.18 (11 of 17 predicted as `bug`) |
-| Missing-info accuracy, 44 bugs (17 missing) | 0.59. The baseline flagged 1 bug as missing, and that one was wrong |
-| Parse failures | 0 |
-| Prompt tokens per issue (mean) | 898 |
-| Latency p50 / p95 | 0.73 s / 1.19 s |
+| | one prompt | agent |
+|---|---|---|
+| Label macro-F1 | 0.54 | 0.55 |
+| Label accuracy | 0.63 | 0.64 |
+| `other` recall | 0.12 | 0.18 |
+| Missing-info precision / recall (44 bugs, 17 missing) | 0.50 / 0.06 | 0.78 / 0.41 |
+| Duplicates: recall / false-duplicate rate (32 pairs, 99 non-duplicates) | none | 0.16 / 0.12 |
+| Tokens per issue (mean) | 917 | 5,028 |
+| LLM calls per issue | 1.00 | 5.62 |
+| Latency p50 / p95 | 785 / 1,217 ms | 3,753 / 5,543 ms |
+| GPU-seconds for 100 issues | 84 | 407 |
 
-This is the bar the agent has to clear, by enough to justify its extra calls.
+- **Labels: no measurable difference.** Agent − baseline macro-F1 is +0.016, with a paired bootstrap 95% CI
+  of −0.065 to +0.093. The two give the same label on 90 of 100 issues. Most errors are issues that read as
+  one type and were resolved as another (a reported "bug" answered as a usage question), which no system
+  reading only the opening text can see.
+- **Missing info is where the agent earns its cost.** A regex version check plus a dedicated judgement
+  finds 7 of the 17 incomplete bug reports; the single prompt finds 1. Five of the misses are bugs the agent
+  labelled `feature` or `other`, so they never reached the check.
+- **Duplicates are capped by retrieval.** The real original is among the 3 retrieved candidates for 9 of 32
+  pairs. Several "false" duplicates look like real duplicates that nobody marked; they're listed in the
+  failure analysis and left as scored.
+- **Drafted replies:** a human blind-scored a fixed sample of 10 drafts and rated all 10 sendable as is
+  (rubric v1). A Claude scorer, on the same 10, agreed on "sendable" for only 5, so its stricter rate over all
+  24 (10 sendable) isn't a usable stand-in for a maintainer's judgement.
+- **Cost:** about 5.5× the tokens and 4.8× the GPU time of one prompt. No dollar figures: local, unpriced.
+- **Repeatability:** the three seeded passes in one Ollama session came out identical. An unseeded baseline
+  pass of the same prompt nine hours earlier differed on 2 of 100 labels (macro-F1 0.56), so label gaps
+  under about 0.02 are noise ([ADR 0013](docs/adr/0013-m5-eval-protocol.md)).
+- **Thinking on the duplicate judge was tried on dev and rejected** under a rule written in advance: it
+  halved false duplicates but cut recall from 0.31 to 0.21, hit the token budget on 17 of 160 runs, and
+  made each judgement about 9× slower (p50 7.8 s vs 0.85 s).
 
 ## Agent (M2): a LangGraph state machine
 
@@ -134,6 +157,9 @@ make fetch         # issues -> data/triage.sqlite
 make split         # temporal split -> evals/splits/, stats -> evals/results/
 make label-audit   # blind human labels on the 20-issue audit sample
 make eval-dev      # agent on dev (SYSTEM=baseline for the baseline); `make eval` = holdout
+make eval SYSTEM=agent SEED=1   # one seeded holdout pass; the GPU guard pauses above 80 °C
+make report BASELINE="b1 b2 b3" AGENT="a1 a2 a3" RETRIEVAL=r.json   # -> evals/results/m5-holdout.md
+make draft-audit RESULTS=evals/results/agent-holdout-<ts>.json     # blind-score 10 drafted replies
 ```
 
 Evals print progress as they go and keep finished rows, so a stopped run continues with
