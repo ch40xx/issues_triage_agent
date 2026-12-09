@@ -5,10 +5,135 @@ label, flags missing reproduction info, suggests likely duplicates and drafts a 
 every write. It is evaluated against maintainer labels on a held-out set of real issues and compared with a
 single-prompt baseline.
 
-**Status:** Milestones 2–6 are done: classification, missing-info detection, duplicate search with a per-run
-token budget, a drafted reply that waits for a maintainer's approval, the agent-vs-baseline evaluation on
-the holdout (below), and a read-only MCP server over the issue store for Claude Code. Next: packaging (Docker
-Compose, architecture diagram, demo).
+**Status:** complete (milestones M0–M7). On 100 held-out pytest issues the agent doesn't beat one prompt on
+labels (macro-F1 0.55 vs 0.54, a gap inside the noise), but it finds 7 of 17 incomplete bug reports where the
+single prompt finds 1, proposes duplicates, and drafts the reply, at about 5.5× the tokens. Details
+[below](#result-agent-vs-one-prompt-on-the-holdout-m5).
+
+## Quickstart
+
+Needs [Ollama](https://ollama.com) on the host, plus Docker (with Compose) or [uv](https://docs.astral.sh/uv/).
+
+```sh
+git clone https://github.com/ch40xx/issues_triage_agent.git && cd issues_triage_agent
+ollama pull qwen3.5:9b
+make up                     # API on :8000 in Docker Compose; without Docker: make install && make run
+curl -s localhost:8000/health
+```
+
+A fresh clone has no issue store, so triage pasted text. Every run pauses for a person:
+
+```sh
+curl -s -X POST localhost:8000/triage -H 'content-type: application/json' \
+     -d '{"title": "capsys misses output printed from a thread", "body": "pytest 8.3.2. A test that prints from a threading.Thread gets an empty capsys.readouterr()."}'
+# -> {"run_id": "…", "status": "pending", "proposal": {"label": "bug", "comment": …}, …}
+curl -s 'localhost:8000/runs?status=pending'          # the review queue, oldest first
+curl -s -X POST localhost:8000/runs/<run_id>/decision -H 'content-type: application/json' \
+     -d '{"label": "approve", "comment": {"text": "my edited reply"}}'
+# -> {"status": "done", "applied": [{"action": "label", "status": "applied"}, …]}
+# sending it again -> 409: the run is done, nothing is written twice
+```
+
+Approved actions land in the local `actions` table in `data/triage.sqlite`, never on GitHub. Interactive
+docs: http://localhost:8000/docs. `make logs` follows the container; `make down` stops it.
+
+**With real data.** Stored issues (`{"number": N}`) and duplicate search need the pytest data. Put a
+read-only `GITHUB_TOKEN` in `.env` (`cp .env.example .env`), then:
+
+```sh
+make fetch                  # labelled issues -> data/triage.sqlite (what {"number": N} reads)
+make fetch-corpus           # every issue + duplicate marks, ~6.5k issues: the duplicate-search corpus
+ollama pull nomic-embed-text
+make index                  # embeddings for duplicate search
+make down && make up        # the API loads the index once, on its first request
+```
+
+Without the index the agent runs every step except duplicate search, and logs `duplicate_search_off`.
+
+**Docker notes.** The container shares the host's network, so it reaches Ollama on `localhost:11434` without a
+firewall change ([ADR 0015](docs/adr/0015-compose-host-ollama.md)). `./data` is mounted, and `make up` runs the
+container as your user so it can write there. That's Linux. On Docker Desktop (Mac/Windows) add the bridge
+override: `docker compose -f compose.yaml -f compose.bridge.yaml up -d --build`. It's only been checked as far
+as `/health`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  person([maintainer]) -->|"POST /triage, /runs/{id}/decision"| api[FastAPI]
+  api --> graph[LangGraph triage graph]
+  graph -->|chat + embeddings| ollama[("Ollama on the host<br/>qwen3.5:9b, nomic-embed-text")]
+  graph --> store[("triage.sqlite<br/>issues, corpus, embeddings,<br/>runs, actions")]
+  graph --> ckpt[("checkpoints.sqlite<br/>paused runs")]
+  cc([Claude Code]) -->|stdio| mcp["MCP server<br/>(read-only)"] --> store
+  gh([GitHub API]) -->|"make fetch / fetch-corpus<br/>(read-only token)"| store
+```
+
+The graph the API serves, drawn from the code by `make diagram` (a test fails when this copy is stale). Dashed
+edges are conditional:
+
+<!-- graph:start (make diagram) -->
+```mermaid
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	prepare(prepare)
+	find_duplicates(find_duplicates)
+	confirm_duplicate(confirm_duplicate)
+	classify(classify)
+	check_version(check_version)
+	check_missing_info(check_missing_info)
+	budget_exceeded(budget_exceeded)
+	finalize(finalize)
+	draft_reply(draft_reply)
+	human_review(human_review)
+	apply_actions(apply_actions)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> prepare;
+	budget_exceeded --> finalize;
+	check_missing_info --> finalize;
+	check_version -.-> budget_exceeded;
+	check_version -.-> check_missing_info;
+	classify -.-> budget_exceeded;
+	classify -.-> check_version;
+	classify -.-> finalize;
+	confirm_duplicate -.-> budget_exceeded;
+	confirm_duplicate -.-> classify;
+	confirm_duplicate -.-> finalize;
+	draft_reply -.-> __end__;
+	draft_reply -.-> human_review;
+	finalize -.-> __end__;
+	finalize -.-> draft_reply;
+	find_duplicates -.-> budget_exceeded;
+	find_duplicates -.-> classify;
+	find_duplicates -.-> confirm_duplicate;
+	find_duplicates -.-> finalize;
+	human_review --> apply_actions;
+	prepare --> find_duplicates;
+	apply_actions --> __end__;
+	classify -.-> classify;
+	confirm_duplicate -.-> confirm_duplicate;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
+```
+<!-- graph:end -->
+
+Who decides what:
+
+- **The model** (one local `qwen3.5:9b`, thinking off) makes four judgements: the type label, whether a bug
+  report lacks what a maintainer needs, whether each retrieved candidate is the same issue, and at most one
+  sentence of the reply.
+- **Code** does everything else: fetching, embedding search over earlier issues only, the pytest-version
+  regex (`check_version`), routing, a step limit, a 10k-token run budget (`budget_exceeded`), retries, the
+  pause for a person (`human_review`), idempotent writes (`apply_actions`), and a log line per model call with
+  tokens, latency and cost.
+- Unclear issues, invalid model output (after one retry) and the step limit hand the issue to a person rather
+  than guess.
 
 ## Dataset
 
@@ -61,14 +186,11 @@ plus the failure analysis in [`m5-failures.md`](evals/results/m5-failures.md).
   halved false duplicates but cut recall from 0.31 to 0.21, hit the token budget on 17 of 160 runs, and
   made each judgement about 9× slower (p50 7.8 s vs 0.85 s).
 
-## Agent (M2): a LangGraph state machine
+## How it got here: dev-set iterations
 
-```
-prepare → classify ─┬─(bug)→ check_version (regex) → check_missing_info (LLM) → finalize
-                    └─(other / needs_human)───────────────────────────────────→ finalize
-```
-There's one LLM judgement per node. The pytest version is checked by code, not the model. Unclear issues,
-invalid outputs and the step limit all route the issue to a human. See
+### Graph core (M2)
+
+One judgement per LLM node; the pytest version is checked by code, not the model. See
 [ADR 0008](docs/adr/0008-graph-shape.md).
 
 **Dev set (n = 160), both systems run in the same session.** These are iteration numbers, not the final
@@ -88,13 +210,10 @@ result: the prompts were tuned on this set, for 2 rounds out of a budget of 3. S
 | Latency p50 / p95 | 0.76 s / 1.23 s | 1.21 s / 2.55 s |
 
 The label confidence intervals overlap, so the label gain isn't established yet. The missing-info gain rests on
-only 8 positive examples. Both need the holdout run in M5.
+only 8 positive examples. On the holdout (M5, above) the label gain disappeared and the missing-info gain held.
 
-## Duplicates (M3): search, then one judgement per candidate
+### Duplicates (M3): search, then one judgement per candidate
 
-```
-prepare → find_duplicates (embeddings, earlier issues only) → confirm_duplicate ×k (LLM) → classify → …
-```
 Code retrieves the k = 3 most similar *earlier* issues; the model then judges each candidate in its own call
 (`same` / `related` / `different`, plus the detail both issues share). Every edge into an LLM node checks a
 per-run token budget first. See [ADR 0009](docs/adr/0009-duplicate-search.md) and
@@ -116,11 +235,8 @@ three candidates in one prompt over-claimed; one call per candidate fixed most o
 Most of the missing recall is retrieval's, not the judge's. Nobody marks every duplicate, so some "false"
 proposals are real duplicates; the false-duplicate rate is pessimistic.
 
-## Approval (M4): draft, pause, apply once
+### Approval (M4): draft, pause, apply once
 
-```
-… → finalize → draft_reply → human_review (pause) → apply_actions
-```
 Code writes the reply: what's missing from the report (by the rubric) and "possibly a duplicate of #N". The
 model adds at most one sentence that makes the ask specific to the report, and code drops that sentence if it
 contains a link, an @mention or a stray issue number. Every served run then pauses. The paused state is in
@@ -128,19 +244,6 @@ SQLite, so it survives a restart. The reviewer approves, rejects or replaces the
 or edits the comment. Approved actions go into a local `actions` table (never to GitHub) under a content key,
 so the same write lands once however often it's retried. Evals run the draft but skip the pause. See
 [ADR 0012](docs/adr/0012-human-gate.md).
-
-```sh
-make run   # needs Ollama + data/triage.sqlite (make fetch)
-curl -s -X POST localhost:8000/triage -H 'content-type: application/json' -d '{"number": 12446}'
-# -> {"run_id": "…", "status": "pending", "proposal": {"label": "bug", "comment": "Thanks for…", …}}
-curl -s 'localhost:8000/runs?status=pending'          # the review queue, oldest first
-curl -s -X POST localhost:8000/runs/<run_id>/decision -H 'content-type: application/json' \
-     -d '{"label": "approve", "comment": {"text": "my edited reply"}}'
-# -> {"status": "done", "applied": [{"action": "label", "status": "applied"}, …]}
-# sending it again -> 409: the run is done, nothing is written twice
-```
-`{"title": …, "body": …}` triages pasted text instead of a stored issue. The interactive docs are at
-`/docs`.
 
 ## MCP server (M6): the issue store from Claude Code
 
@@ -160,20 +263,37 @@ Claude Code picks it up from [`.mcp.json`](.mcp.json) when opened in this repo. 
 The agent itself doesn't call the server; it uses the same retrievers in-process. See
 [ADR 0014](docs/adr/0014-mcp-server.md).
 
-## Run it
+## Limitations
 
-Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) with `qwen3.5:9b` pulled.
+- **It doesn't learn from use.** Weights and prompts are fixed; reviewers' approvals, rejections and edits go
+  into `actions` and nothing reads them back. The duplicate corpus only grows when `make fetch-corpus && make
+  index` is re-run. It improves offline, through prompt changes measured on the dev set.
+- **One repo.** Ground truth, prompts and the label map are pytest's (4 classes). Approved label payloads are
+  class names (`bug`), not pytest's GitHub label names.
+- **Labels are capped by what the opening text says.** Most label errors are issues that were resolved as a
+  different type than they read as (see [`m5-failures.md`](evals/results/m5-failures.md)).
+- **Duplicate recall is capped by retrieval:** the real original is in the top 3 for 0.28 of holdout pairs.
+- **Missing info is only checked on issues labelled `bug`**, so a bug labelled `feature` never gets the check
+  (5 of the 10 holdout misses).
+- **Issue bodies are as they are now**, not as opened; later edits aren't visible in the data.
+- **One run at a time:** one local model on one GPU. A run cut off by a model-server crash can only be
+  resumed in code.
+
+## All commands
 
 ```sh
 make install       # uv sync --locked
 make test          # unit tests, no network
+make lint          # ruff check + format check
 make smoke         # one live call to local Ollama
-make run           # API on http://localhost:8000 (/docs, /health; approval flow above)
+make run           # API with reload on http://localhost:8000
+make up / down / logs   # the API in Docker Compose (host Ollama)
+make diagram       # redraw the graph diagram in this README from the code
 make mcp           # the MCP server on stdio (Claude Code starts it itself from .mcp.json)
-make docker-build && make docker-run
 
-# data + baseline (needs GITHUB_TOKEN in .env)
-make fetch         # issues -> data/triage.sqlite
+# data + evals (needs GITHUB_TOKEN in .env)
+make fetch         # labelled issues -> data/triage.sqlite
+make fetch-corpus  # the duplicate-search corpus; then `make index`
 make split         # temporal split -> evals/splits/, stats -> evals/results/
 make label-audit   # blind human labels on the 20-issue audit sample
 make eval-dev      # agent on dev (SYSTEM=baseline for the baseline); `make eval` = holdout
@@ -193,4 +313,15 @@ Configuration is through environment variables; see `.env.example`.
 
 ## Design decisions
 
-See [`docs/adr/`](docs/adr/).
+Each decision, with the alternative it rejected, is an ADR in [`docs/adr/`](docs/adr/); what was new and what
+broke at each milestone is in [`docs/learnings/`](docs/learnings/). The headline ones:
+
+- [0002](docs/adr/0002-single-local-model.md) one local model for every step (two don't fit in 16 GB VRAM)
+- [0005](docs/adr/0005-eval-protocol.md) temporal holdout; triage reads only the title and body as opened
+- [0008](docs/adr/0008-graph-shape.md) a small state machine, code wherever a rule works
+- [0009](docs/adr/0009-duplicate-search.md) embeddings over earlier issues only, one judgement per candidate
+- [0010](docs/adr/0010-run-token-budget.md) per-run token budget checked before every LLM node
+- [0012](docs/adr/0012-human-gate.md) pause at review, per-action decisions, idempotent apply
+- [0013](docs/adr/0013-m5-eval-protocol.md) seeded passes, GPU guard, frozen config for the headline run
+- [0014](docs/adr/0014-mcp-server.md) read-only MCP tools with no answer key
+- [0015](docs/adr/0015-compose-host-ollama.md) Compose with the model on the host

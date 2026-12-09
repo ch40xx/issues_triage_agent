@@ -1,0 +1,26 @@
+# the api in a container, the model on the host: `make up` (or `docker compose up -d --build`).
+# ollama runs on the host; the container shares the host's network so localhost:11434 reaches it
+# (ufw drops bridge -> host traffic here, ADR 0015). mac/windows: add compose.bridge.yaml
+services:
+  api:
+    build: .
+    network_mode: host
+    # the image's user (999) can't write a host-owned ./data; run as the host user instead.
+    # `make up` fills these from `id`; plain `docker compose up` falls back to 1000
+    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # inside the container's /app, whatever .env says for local runs
+      TRIAGE_DB: data/triage.sqlite
+      CHECKPOINT_DB: data/checkpoints.sqlite
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      # slim image: no curl
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped

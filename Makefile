@@ -1,4 +1,4 @@
-.PHONY: install lint fmt test smoke run mcp docker-build docker-run fetch fetch-corpus split label label-audit eval eval-dev index eval-retrieval answers-status answers-export report draft-audit
+.PHONY: install lint fmt test smoke run mcp diagram up down logs docker-build docker-run fetch fetch-corpus split label label-audit eval eval-dev index eval-retrieval answers-status answers-export report draft-audit
 
 IMAGE := triage-agent
 # load .env only if it exists; uv errors on a missing --env-file
@@ -28,6 +28,21 @@ run:
 # m6: the read-only mcp server on stdio (claude code starts it itself from .mcp.json)
 mcp:
 	uv run python -m triage_agent.mcp_server
+
+# m7: the api in compose, model on the host's ollama (ADR 0015). uid/gid so the container can
+# write ./data (not UID: bash makes that one read-only)
+up:
+	HOST_UID=$(shell id -u) HOST_GID=$(shell id -g) docker compose up -d --build
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f api
+
+# m7: redraw the served graph in README.md from the code; a test fails when it is stale
+diagram:
+	uv run python -m triage_agent.graph.diagram
 
 docker-build:
 	docker build -t $(IMAGE) .

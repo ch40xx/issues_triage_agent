@@ -1,8 +1,8 @@
 # Progress
 
 ## Current milestone
-M6 — MCP server: done on `milestone-6-mcp`, PR #7 open. M0–M5 are merged into `main`. Next: merge PR #7,
-then the M7 plan.
+M7 — Ship: done on `milestone-7-ship`, PR #8 open. M0–M6 are merged into `main`. All milestones done after
+the merge; the demo video is yours to record from `docs/demo.md`.
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
@@ -12,7 +12,7 @@ then the M7 plan.
 - [x] M4 Human in the loop: draft node, interrupt, approval endpoints, checkpoint/resume test, idempotent apply to actions table
 - [x] M5 Evals: agent vs baseline on holdout, tokens/latency report in `evals/results/`, failure analysis
 - [x] M6 MCP server (stretch): FastMCP over the issue store, used from Claude Code
-- [ ] M7 Ship: Docker Compose, README with real numbers only, architecture diagram, demo video
+- [x] M7 Ship: Docker Compose, README with real numbers only, architecture diagram, demo video
 
 ## Decisions (kickoff)
 - Cut: Postgres, thread compaction (no threads at triage time), agent-via-MCP, two-model routing, hosted "hardest cases".
@@ -73,6 +73,15 @@ then the M7 plan.
   limited to certain paths). Raised by a side agent's note during implementation.
 - `find_similar(number)` ranks by the stored vector (no GPU); free text falls back to BM25. ADR 0014.
 
+## Decisions (M7)
+- Compose: one `api` service, host networking, model on the host's Ollama; `compose.bridge.yaml` for Docker
+  Desktop (only `/health` checked). Rejected: an Ollama container (no GPU toolkit here, models pulled twice)
+  and a ufw rule for the bridge. Bind-mounted `./data`, container runs as the host user. ADR 0015.
+- Architecture: a hand-written system diagram plus the served graph drawn from code (`make diagram`) into a
+  marked README block, with a staleness test. Rejected: a hand-drawn image.
+- README audit: every number checked against `evals/results/` (see the PR description). Added a
+  Limitations section, including "doesn't learn from use".
+
 ## Done
 - M0: FastAPI `/health`; `llm/client.py` (one JSON log line per call: tokens, reasoning chars, latency, est. cost; thinking off by default); unit tests with an injected fake client; `make smoke` live test; two-stage Dockerfile; Makefile; GitHub Actions CI (lint + tests). ADRs 0001–0003, `docs/learnings/m0-scaffold.md`.
 - M1: read-only GitHub fetcher, SQLite store, ground-truth rules, temporal split (`evals/splits/`), dataset stats, missing-info labelling (Claude + human audit, rubric v2), baseline on dev and holdout in `evals/results/`. ADRs 0004–0007, `docs/learnings/m1-data-baseline.md`.
@@ -109,25 +118,28 @@ then the M7 plan.
   real dbs (no spec violation). Fixed from them: unescaped sqlite uri, empty checkpoint db, raw error text,
   huge issue numbers, empty `text`, overstated eval-answerer docs. Live read-only check on `data/triage.sqlite` (all 5 tools,
   file hash unchanged). ADR 0014, `docs/learnings/m6-mcp.md`.
+- M7: `compose.yaml` + `compose.bridge.yaml`, `make up/down/logs/diagram`, `graph/diagram.py` + 3 tests,
+  `data/.gitkeep`, README rewrite (quickstart from a fresh clone, architecture, limitations, number audit),
+  `docs/demo.md`. Live check in Compose on a copy of the store (#13319 → approve → 409 → 2 `actions` rows),
+  a fresh clone with Compose and with uv (pasted text, no `.env`, no index), bridge override `/health`.
+  ADR 0015, `docs/learnings/m7-ship.md`.
 
-## Handoff (2026-12-09, end of M6)
-- **State:** M6 is pushed on `milestone-6-mcp`, PR #7 open (the user squash-merges). Push as before: `git -c
+## Handoff (2026-12-09, end of M7)
+- **State:** M7 is pushed on `milestone-7-ship`, PR #8 open (the user squash-merges). Push as before: `git -c
   'credential.helper=!gh auth git-credential' push https://github.com/ch40xx/issues_triage_agent.git <branch>`
-  (ssh fetch/push fails here).
-- **Live check:** done from a fresh Claude Code session: all 5 tools listed and answered (notes in
-  `docs/learnings/m6-mcp.md`).
-- **GPU:** local qwen was approved for the M5 runs only. The machine swaps when Firefox is open; check
-  `free -h` before long runs.
-- **Leftovers:** `data/checkpoints.sqlite` holds 11 M4 runs: 10 pending, 1 done (#12446, whose 2 rows are
-  in `actions`). The M5 handoff said "10 (9 pending)"; recounted with the shared run view in M6.
-  `list_pending_runs` shows the 10. To
-  reset, delete the checkpoint file and run `DELETE FROM actions; DELETE FROM runs;`. The k = 10 queue under
-  `data/llm_queue/20261208T151826/` is abandoned.
+  (ssh fetch/push fails here; pull `main` the same way).
+- **Demo video:** not recorded. `docs/demo.md` has the shot list; every command was dry-run. Record against a
+  copy of `data/` (Compose always mounts `./data`).
+- **GPU:** M7 used a handful of live calls for the checks (max ~35 °C). The machine swaps when Firefox is
+  open; check `free -h` before long runs.
+- **Leftovers:** unchanged from M6: `data/checkpoints.sqlite` holds 11 M4 runs (10 pending). The live checks
+  ran on copies in the scratchpad, not on `data/`.
 - **Working style:** unchanged. The user approves each milestone plan; routine calls inside it are mine.
 
 ## Next
-- Merge PR #7 (the user).
-- M7 (ship): Docker Compose, README with real numbers only, architecture diagram, demo video.
+- Merge PR #8 (the user), record the demo video.
+- Project 1 is then complete. Before Project 2, consider whether any open question below matters for the
+  interview story (e.g. the cross-session noise measurement, or a sharper draft rubric).
 
 ## Open questions / pending decisions
 - M6: `eval-answerer`'s Read isn't limited to certain paths; committed `evals/results/*.json` carry gold
@@ -140,7 +152,8 @@ then the M7 plan.
   have read the store's labels. Nothing suggests they did, and no headline number comes from those runs (M5
   ran on local qwen), but the M3 subagent dev numbers carry that caveat.
 - M6: `find_similar(number)` uses the document vector, so it can rank a little differently from the agent's
-  query-prefixed search for the same issue. Not measured; in one live example (#12446) the two overlap.
+  query-prefixed search for the same issue. Not measured; in one live example (#12446) the two overlap, in
+  another (#13319, M7 demo) the agent's pick #1187 is 6th in `find_similar`.
 - M5: cross-session noise is measured on one baseline pair only (2 of 100 labels flipped). Restarting Ollama
   between passes would measure it properly (about 1 h of GPU).
 - M5: duplicate ground truth misses real duplicates (#14445 → #11115, #14079 → #13503, #13835 → #11874,
@@ -161,7 +174,6 @@ then the M7 plan.
 - `GraphRecursionError` fallback in `triage()` drops the usages spent so far (pre-existing; small).
 - Baseline weak spots (holdout results file): `other` recall 0.18 (mostly called `bug`), docs recall 0.45, and missing-info almost never flagged (1 of 44 bugs). Missing-info criterion 3 (pytest version) is checkable with a regex: deterministic node in M2?
 - Human/Claude labeller disagreements under v2 (12647, 13770, 13965, 14456, 15005): two are pytest's own dev checkout counted as a version. Worth a rubric note if missing-info becomes a headline metric.
-- Container → host Ollama: keep `--network host`, or add a ufw rule for `docker0` → 11434? Matters for Compose in M7.
 - Decided in M2: explicit `needs_human` output. 3-sample agreement is deferred to an M5 experiment.
 - `bug` recall dropped (0.97 → 0.86) as `other` recall rose. Could a short reason field before the label help?
   Deferred from M5; m5-failures.md suggests the ceiling is the ground truth, not the prompt.
@@ -178,4 +190,5 @@ LangGraph interrupt + Command(resume) + SqliteSaver checkpointer, idempotency ke
 Annotated dependencies,
 seeded sampling (`seed`), paired bootstrap on a metric gap, pre-registered decision rules, GPU-temperature
 guard with hysteresis, MCP over stdio + FastMCP tools/annotations + in-memory client tests, SQLite
-`mode=ro`, subagent tool scoping
+`mode=ro`, subagent tool scoping, Docker Compose (host networking, override files,
+bind-mount ownership, healthchecks), `draw_mermaid` from a compiled graph
