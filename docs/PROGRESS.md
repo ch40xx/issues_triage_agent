@@ -1,8 +1,8 @@
 # Progress
 
 ## Current milestone
-M7 — Ship: done on `milestone-7-ship`, PR #8 open. M0–M6 are merged into `main`. All milestones done after
-the merge; the demo video is yours to record from `docs/demo.md`.
+None. Project 1 is complete: M0–M7 are merged into `main` (M7 = PR #8, merged 2026-12-09). Still open: the
+demo video, which the user records from `docs/demo.md`.
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
@@ -125,7 +125,7 @@ the merge; the demo video is yours to record from `docs/demo.md`.
   ADR 0015, `docs/learnings/m7-ship.md`.
 
 ## Handoff (2026-12-09, end of M7)
-- **State:** M7 is pushed on `milestone-7-ship`, PR #8 open (the user squash-merges). Push as before: `git -c
+- **State:** PR #8 squash-merged into `main` (b28164e); `milestone-7-ship` is done. Push as before: `git -c
   'credential.helper=!gh auth git-credential' push https://github.com/ch40xx/issues_triage_agent.git <branch>`
   (ssh fetch/push fails here; pull `main` the same way).
 - **Demo video:** not recorded. `docs/demo.md` has the shot list; every command was dry-run. Record against a
@@ -137,8 +137,8 @@ the merge; the demo video is yours to record from `docs/demo.md`.
 - **Working style:** unchanged. The user approves each milestone plan; routine calls inside it are mine.
 
 ## Next
-- Merge PR #8 (the user), record the demo video.
-- Project 1 is then complete. Before Project 2, consider whether any open question below matters for the
+- Record the demo video (the user), then link it from the README.
+- Before Project 2, consider whether any open question below matters for the
   interview story (e.g. the cross-session noise measurement, or a sharper draft rubric).
 
 ## Open questions / pending decisions
