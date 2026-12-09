@@ -8,6 +8,10 @@ the pytest data (`data/triage.sqlite` with issues, corpus and embeddings), host 
 The demo issue is holdout **#13319**: in the M5 run the agent labelled it `bug`, flagged missing info and
 proposed a duplicate. A live run can differ from the eval pass (no fixed seed when served).
 
+In the dry run the agent proposed #1187, but MCP `find_similar(13319)` ranks #11902, #12550 and #1607 on
+top. The MCP tool ranks by the stored document vector, while the agent searches with a query prefix (ADR
+0014). With `k = 10` it lists #1187 sixth; ask for that, or say so on camera.
+
 | time | show | say |
 |---|---|---|
 | 0:00–0:15 | README top: the status line and the architecture diagram | "Issue triage for pytest. A model makes four judgements, code does the rest, and a person approves every write." |
