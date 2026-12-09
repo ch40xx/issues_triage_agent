@@ -1,8 +1,8 @@
 # Progress
 
 ## Current milestone
-None. Project 1 is complete: M0–M7 are merged into `main` (M7 = PR #8, merged 2026-12-09), released as
-v1.0.0 with the demo video attached and linked from the README.
+None. Project 1 is complete: M0–M7 are merged into `main` (M7 = PR #8, merged 2026-12-09). Still open: the
+demo video, which the user records from `docs/demo.md`.
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
@@ -128,9 +128,8 @@ v1.0.0 with the demo video attached and linked from the README.
 - **State:** PR #8 squash-merged into `main` (b28164e); `milestone-7-ship` is done. Push as before: `git -c
   'credential.helper=!gh auth git-credential' push https://github.com/ch40xx/issues_triage_agent.git <branch>`
   (ssh fetch/push fails here; pull `main` the same way).
-- **Demo video:** `triage-agent-demo.mp4` on release v1.0.0 (2:12). Three clips joined with ffmpeg: the live
-  README (Playwright screenshots per scroll step), `docs/demo.tape` (VHS, on a fresh clone with a copy of the
-  store), and a VHS run of Claude Code calling `find_similar`. Clips are kept locally in `private/`.
+- **Demo video:** not recorded. `docs/demo.md` has the shot list; every command was dry-run. Record against a
+  copy of `data/` (Compose always mounts `./data`).
 - **GPU:** M7 used a handful of live calls for the checks (max ~35 °C). The machine swaps when Firefox is
   open; check `free -h` before long runs.
 - **Leftovers:** unchanged from M6: `data/checkpoints.sqlite` holds 11 M4 runs (10 pending). The live checks
@@ -138,6 +137,7 @@ v1.0.0 with the demo video attached and linked from the README.
 - **Working style:** unchanged. The user approves each milestone plan; routine calls inside it are mine.
 
 ## Next
+- Record the demo video (the user), then link it from the README.
 - Before Project 2, consider whether any open question below matters for the
   interview story (e.g. the cross-session noise measurement, or a sharper draft rubric).
 

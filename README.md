@@ -10,10 +10,6 @@ labels (macro-F1 0.55 vs 0.54, a gap inside the noise), but it finds 7 of 17 inc
 single prompt finds 1, proposes duplicates, and drafts the reply, at about 5.5× the tokens. Details
 [below](#result-agent-vs-one-prompt-on-the-holdout-m5).
 
-**Demo (2 min):** [watch the video](https://github.com/ch40xx/issues_triage_agent/releases/download/v1.0.0/triage-agent-demo.mp4)
-(release [v1.0.0](https://github.com/ch40xx/issues_triage_agent/releases/tag/v1.0.0)): the README, a live triage →
-approve → idempotent re-send in Docker Compose, the holdout results, and the MCP server from Claude Code.
-
 ## Quickstart
 
 Needs [Ollama](https://ollama.com) on the host, plus Docker (with Compose) or [uv](https://docs.astral.sh/uv/).
