@@ -111,9 +111,9 @@ user's live check from Claude Code, then PR, then the M7 plan.
 - **State:** M6 is committed on `milestone-6-mcp`, not pushed. Push as before: `git -c
   'credential.helper=!gh auth git-credential' push https://github.com/ch40xx/issues_triage_agent.git <branch>`
   (ssh fetch/push fails here).
-- **Live check left for the user:** start `claude` in the repo and approve the `triage` server once
-  (`claude mcp list` showed it pending approval), then ask "find issues similar to #12446" and "what's waiting
-  for review?". Note anything odd in `docs/learnings/m6-mcp.md`.
+- **Live check:** `get_issue` + `find_similar` done from a fresh Claude Code session (notes in
+  `docs/learnings/m6-mcp.md`). Still to try: "what's waiting for review?" (`.mcp.json` already sets
+  `TRIAGE_MCP_REVIEW=1`; `/mcp` should list 5 tools).
 - **GPU:** local qwen was approved for the M5 runs only. The machine swaps when Firefox is open; check
   `free -h` before long runs.
 - **Leftovers:** `data/checkpoints.sqlite` holds 10 M4 runs (9 pending); `list_pending_runs` shows them. To
@@ -130,7 +130,8 @@ user's live check from Claude Code, then PR, then the M7 plan.
   have read the store's labels. Nothing suggests they did, and no headline number comes from those runs (M5
   ran on local qwen), but the M3 subagent dev numbers carry that caveat.
 - M6: `find_similar(number)` uses the document vector, so it can rank a little differently from the agent's
-  query-prefixed search for the same issue. Not measured.
+  query-prefixed search for the same issue. Not measured; one live example (#12446) shares 2 of the top 3
+  with the agent's candidates.
 - M5: cross-session noise is measured on one baseline pair only (2 of 100 labels flipped). Restarting Ollama
   between passes would measure it properly (about 1 h of GPU).
 - M5: duplicate ground truth misses real duplicates (#14445 → #11115, #14079 → #13503, #13835 → #11874,

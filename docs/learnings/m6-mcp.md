@@ -35,3 +35,17 @@
   reports `…:stored`.
 - **`uv add fastmcp` took minutes** and added about 850 lock lines: fastmcp brings a CLI, HTTP transports and
   auth along with the server.
+
+## Live check from Claude Code (the user, fresh session)
+- `get_issue` and `find_similar` answered from a real session. For #12446 (8.2.0 calls `@property`s during
+  unittest collection), the top stored-vector hit was #2234 ("Python properties on test classes are executed
+  during test collection"), the issue the agent's confirm step also picked on dev.
+- **The scores sit in a narrow band.** The five hits were within about 0.02 of each other, and the real match
+  beat an unrelated issue by a hair. One example, but it agrees with the threshold sweep in ADR 0009
+  (`dup-threshold-dev-20261208T152240.json`): raising τ removes real and false duplicates at about the same
+  rate. Similarity ranks candidates; it doesn't decide them. That's the confirm step's job.
+- **All hits were from 2017–2019, although #12446 is from 2024.** Checked against the agent's own
+  query-vector candidates for #12446 in `agent-dev-20261208T170153.json`: #5136, #2234, #6082, from the same
+  years. So old neighbours are what the index holds for this issue, not an artefact of the stored vector.
+  The two rankings share 2 of their top 3, in a different order. That's one data point for the open
+  question in PROGRESS.md, not a measurement.
