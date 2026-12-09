@@ -1,8 +1,8 @@
 # Progress
 
 ## Current milestone
-M6 — MCP server: done on `milestone-6-mcp` (not pushed yet). M0–M5 are merged into `main`. Next: the
-user's live check from Claude Code, then PR, then the M7 plan.
+M6 — MCP server: done on `milestone-6-mcp`, PR #7 open. M0–M5 are merged into `main`. Next: merge PR #7,
+then the M7 plan.
 
 ## Milestones
 - [x] M0 Scaffold: uv/ruff/pytest, FastAPI /health, `llm/client.py` with token/latency/cost logging, Dockerfile, Makefile, CI
@@ -111,7 +111,7 @@ user's live check from Claude Code, then PR, then the M7 plan.
   file hash unchanged). ADR 0014, `docs/learnings/m6-mcp.md`.
 
 ## Handoff (2026-12-09, end of M6)
-- **State:** M6 is committed on `milestone-6-mcp`, not pushed. Push as before: `git -c
+- **State:** M6 is pushed on `milestone-6-mcp`, PR #7 open (the user squash-merges). Push as before: `git -c
   'credential.helper=!gh auth git-credential' push https://github.com/ch40xx/issues_triage_agent.git <branch>`
   (ssh fetch/push fails here).
 - **Live check:** done from a fresh Claude Code session: all 5 tools listed and answered (notes in
@@ -126,7 +126,7 @@ user's live check from Claude Code, then PR, then the M7 plan.
 - **Working style:** unchanged. The user approves each milestone plan; routine calls inside it are mine.
 
 ## Next
-- The user's live check, then PR #7 for M6 (the user squash-merges).
+- Merge PR #7 (the user).
 - M7 (ship): Docker Compose, README with real numbers only, architecture diagram, demo video.
 
 ## Open questions / pending decisions
