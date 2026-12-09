@@ -67,8 +67,8 @@ Budget stops (agent): 0. GPU guard pauses: baseline 0 s, agent 0 s; max 74 (74â€
 | scorer | warranted | accurate | ask_adds_value | sendable |
 |---|---|---|---|---|
 | claude-opus-5-5 | 0.54 (24) | 0.75 (24) | 0.17 (12) | 0.42 (24) |
-| human | 0.90 (10) | 0.90 (10) | 1.00 (5) | 1.00 (10) |
-| human = claude-opus-5-5 (n 10) | 0.50 | 0.70 | 0.60 | 0.50 |
+| human | 1.00 (10) | 1.00 (10) | 1.00 (5) | 1.00 (10) |
+| human = claude-opus-5-5 (n 10) | 0.60 | 0.80 | 0.60 | 0.50 |
 
 ## Files
 - `evals/results/baseline-holdout-20261208T193858.json`

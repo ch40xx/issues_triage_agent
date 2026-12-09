@@ -116,9 +116,9 @@ M5 — Evals: done on `milestone-5-evals`, PR #6 open (human draft audit include
   …) and keeps one original per cluster. Re-adjudicate on dev only, never on the holdout after the fact.
 - M5: missing-info only runs on predicted bugs; 5 of 10 holdout misses are bugs labelled feature/other.
   Running it on every issue changes decision Q13.
-- M5: human and Claude draft scorers agree on "sendable" for 5 of 10 (human: all 10 sendable). A clearer
-  rubric, or human-only scoring, before any draft-quality claim. #15356 was scored not warranted and not
-  accurate but sendable: check whether that's a slip.
+- M5: human and Claude draft scorers agree on "sendable" for 5 of 10. The human said yes to every criterion
+  on all 10, so rubric v1 doesn't separate good drafts from weak ones for a human scorer. Sharper criteria
+  (or a 1–3 scale) before any draft-quality claim. (#15356 was re-scored after a keying slip.)
 - M4: an incomplete run (model server died mid-run) can only be continued in code (`invoke(None, config)`);
   add a retry endpoint? The duplicate's shared detail can be uninformative (`-m` on #12166): minimum length?
   Label payloads are class names (`bug`), not pytest's GitHub label names: map them when a sandbox repo exists.

@@ -1259,11 +1259,11 @@
    "human": {
     "n": 10,
     "warranted": {
-     "rate": 0.9,
+     "rate": 1.0,
      "n": 10
     },
     "accurate": {
-     "rate": 0.9,
+     "rate": 1.0,
      "n": 10
     },
     "ask_adds_value": {
@@ -1279,8 +1279,8 @@
   "human_agreement": {
    "claude-opus-5-5": {
     "n": 10,
-    "warranted": 0.5,
-    "accurate": 0.7,
+    "warranted": 0.6,
+    "accurate": 0.8,
     "ask_adds_value": 0.6,
     "sendable": 0.5
    }
