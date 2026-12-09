@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "triage": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--quiet", "python", "-m", "triage_agent.mcp_server"],
+      "env": { "TRIAGE_MCP_REVIEW": "1" }
+    }
+  }
+}

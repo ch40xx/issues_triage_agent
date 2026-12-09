@@ -1,6 +1,9 @@
 import os
 from dataclasses import dataclass
 
+# the one repo this project triages (ADR 0004)
+REPO = "pytest-dev/pytest"
+
 # usd per 1M tokens (input, output). local models are free to run; hosted prices get added
 # only when a hosted model is actually used, with the source noted next to the entry.
 PRICES_PER_1M: dict[str, tuple[float, float]] = {

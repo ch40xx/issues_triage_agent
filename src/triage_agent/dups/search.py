@@ -85,7 +85,24 @@ class EmbeddingRetriever:
         result = self._embed(
             [self._prefix + issue_text(title, body, self.recipe)], model=self.model
         )
-        scores = self._matrix @ unit(result.vectors[0])
+        candidates = self._rank(unit(result.vectors[0]), before=before, k=k, exclude=exclude)
+        return SearchResult(candidates, {"node": "find_duplicates", **result.usage.model_dump()})
+
+    def similar_to(self, number: int, *, before: str, k: int) -> SearchResult:
+        """Neighbours of an indexed issue by its stored vector: no embedding call, no gpu.
+
+        The stored vector carries the document prefix, not the query one, so the ranking can
+        differ a little from what `search` gives the agent for the same issue (ADR 0014).
+        """
+        hits = np.flatnonzero(self._numbers == number)
+        if hits.size == 0:
+            raise KeyError(number)
+        return SearchResult(self._rank(self._matrix[hits[0]], before=before, k=k, exclude=number))
+
+    def _rank(
+        self, vec: np.ndarray, *, before: str, k: int, exclude: int | None
+    ) -> list[Candidate]:
+        scores = self._matrix @ vec
         allowed = self._created < before
         if exclude is not None:
             allowed &= self._numbers != exclude
@@ -97,7 +114,7 @@ class EmbeddingRetriever:
             number = int(self._numbers[i])
             t, b, created = self._docs[number]
             candidates.append(Candidate(number, t, b, created, float(scores[i])))
-        return SearchResult(candidates, {"node": "find_duplicates", **result.usage.model_dump()})
+        return candidates
 
 
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")

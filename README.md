@@ -5,9 +5,10 @@ label, flags missing reproduction info, suggests likely duplicates and drafts a 
 every write. It is evaluated against maintainer labels on a held-out set of real issues and compared with a
 single-prompt baseline.
 
-**Status:** Milestones 2–5 are done: classification, missing-info detection, duplicate search with a per-run
-token budget, a drafted reply that waits for a maintainer's approval, and the agent-vs-baseline evaluation on
-the holdout (below). Next: packaging (Docker Compose, architecture diagram, demo).
+**Status:** Milestones 2–6 are done: classification, missing-info detection, duplicate search with a per-run
+token budget, a drafted reply that waits for a maintainer's approval, the agent-vs-baseline evaluation on
+the holdout (below), and a read-only MCP server over the issue store for Claude Code. Next: packaging (Docker
+Compose, architecture diagram, demo).
 
 ## Dataset
 
@@ -141,6 +142,24 @@ curl -s -X POST localhost:8000/runs/<run_id>/decision -H 'content-type: applicat
 `{"title": …, "body": …}` triages pasted text instead of a stored issue. The interactive docs are at
 `/docs`.
 
+## MCP server (M6): the issue store from Claude Code
+
+A small [FastMCP](https://gofastmcp.com) server (`src/triage_agent/mcp_server.py`, stdio) with three tools:
+`search_issues` (keyword, BM25), `get_issue` and `find_similar` (embeddings, by issue number or free text).
+Claude Code picks it up from [`.mcp.json`](.mcp.json) when opened in this repo. Try "find issues similar to
+#12446".
+
+- **Read-only, enforced:** SQLite connections open in `mode=ro`, not just with a read-only hint.
+- **No answer key:** no labels, close reasons or duplicate marks in any result. Eval subagents can inherit
+  the session's MCP servers, and they must not be able to look up what they're scored against.
+- **No GPU for `find_similar(number)`:** it ranks with the issue's stored vector; free text falls back to
+  BM25 when Ollama is down.
+- **Experimental** (`TRIAGE_MCP_REVIEW=1`, set in `.mcp.json`): `list_pending_runs` and `get_run` show the
+  review queue. There is no approve tool: the decision stays with a person, in the HTTP API.
+
+The agent itself doesn't call the server; it uses the same retrievers in-process. See
+[ADR 0014](docs/adr/0014-mcp-server.md).
+
 ## Run it
 
 Requires [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com) with `qwen3.5:9b` pulled.
@@ -150,6 +169,7 @@ make install       # uv sync --locked
 make test          # unit tests, no network
 make smoke         # one live call to local Ollama
 make run           # API on http://localhost:8000 (/docs, /health; approval flow above)
+make mcp           # the MCP server on stdio (Claude Code starts it itself from .mcp.json)
 make docker-build && make docker-run
 
 # data + baseline (needs GITHUB_TOKEN in .env)
@@ -165,7 +185,9 @@ make draft-audit RESULTS=evals/results/agent-holdout-<ts>.json     # blind-score
 Evals print progress as they go and keep finished rows, so a stopped run continues with
 `run_eval --resume <dir>`. `make eval-dev BACKEND=subagent` runs without the GPU: Claude Code subagents answer
 the model's requests in batches (`make answers-export`, then import), which puts a different model under
-test. See [ADR 0011](docs/adr/0011-eval-runs-and-backends.md).
+test. Batches go to the `eval-answerer` subagent, which has only Read and Write: no
+shell, no MCP. Its Read isn't limited to certain paths, so staying away from the answer key in `data/` and
+`evals/results/` relies on its instructions ([ADR 0014](docs/adr/0014-mcp-server.md)). See [ADR 0011](docs/adr/0011-eval-runs-and-backends.md).
 
 Configuration is through environment variables; see `.env.example`.
 
