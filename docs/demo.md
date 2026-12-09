@@ -5,6 +5,10 @@ the pytest data (`data/triage.sqlite` with issues, corpus and embeddings), host 
 `nomic-embed-text`, and an empty review queue. To start clean without losing data, record against copies:
 `TRIAGE_DB`/`CHECKPOINT_DB` can't be overridden in Compose, so copy `data/` into a fresh clone instead.
 
+The terminal part (health → triage → approve → 409 → `actions` → the M5 table, about 75 s) is scripted in
+[`demo.tape`](demo.tape) and rendered with [VHS](https://github.com/charmbracelet/vhs): run `vhs docs/demo.tape`
+from the root of a clone holding a copy of `data/`. The README and Claude Code (MCP) shots are screen captures.
+
 The demo issue is holdout **#13319**: in the M5 run the agent labelled it `bug`, flagged missing info and
 proposed a duplicate. A live run can differ from the eval pass (no fixed seed when served).
 
