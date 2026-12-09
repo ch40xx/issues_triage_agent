@@ -88,7 +88,8 @@ M5 — Evals: done on `milestone-5-evals`, PR #6 open (human draft audit include
   Holdout, 3 seeded passes each (all identical): label macro-F1 0.55 vs 0.54 (gap CI −0.065 to +0.093),
   missing-info recall 0.41 vs 0.06 and precision 0.78 vs 0.50, duplicate recall 0.16 and false-duplicate
   rate 0.12, 5,028 vs 917 tokens per issue, p50 3.8 s vs 0.8 s. Drafts: human audit rates 10 of 10
-  sendable; the Claude scorer agrees on 5 of them (10 of 24 overall), so it isn't used as a stand-in. Thinking on confirm rejected on dev (recall 0.31 → 0.21, 17 budget stops). Failure analysis in
+  sendable; the Claude scorer agrees on 5 of them (10 of 24 overall), so it isn't used as a stand-in.
+  Thinking on confirm rejected on dev (recall 0.31 → 0.21, 17 budget stops). Failure analysis in
   `evals/results/m5-failures.md`. ADR 0013, `docs/learnings/m5-evals.md`.
 
 ## Handoff (2026-12-09, end of M5)
@@ -96,7 +97,7 @@ M5 — Evals: done on `milestone-5-evals`, PR #6 open (human draft audit include
   audit is done and in the report. Push as before: `git -c 'credential.helper=!gh auth git-credential' push
   https://github.com/ch40xx/issues_triage_agent.git <branch>`.
 - **Scores** are in `data/triage.sqlite` → `draft_scores` (run `agent-holdout-20261208T194321`, source
-  `claude-opus-5-5`, 24 rows). The scorer's input/output files are in the job tmp dir, not the repo.
+  `claude-opus-5-5`, 24 rows; `human`, 10 rows). The scorer's input/output files are in the job tmp dir, not the repo.
 - **GPU:** local qwen was approved for the M5 runs only. The machine swaps when Firefox is open (14 GiB RAM,
   ~13 GiB swap used during the first run); check `free -h` before long runs.
 - **Leftovers:** from the M4 manual check, `data/checkpoints.sqlite` holds 10 runs (9 pending) and `actions` has
