@@ -111,12 +111,13 @@ user's live check from Claude Code, then PR, then the M7 plan.
 - **State:** M6 is committed on `milestone-6-mcp`, not pushed. Push as before: `git -c
   'credential.helper=!gh auth git-credential' push https://github.com/ch40xx/issues_triage_agent.git <branch>`
   (ssh fetch/push fails here).
-- **Live check:** `get_issue` + `find_similar` done from a fresh Claude Code session (notes in
-  `docs/learnings/m6-mcp.md`). Still to try: "what's waiting for review?" (`.mcp.json` already sets
-  `TRIAGE_MCP_REVIEW=1`; `/mcp` should list 5 tools).
+- **Live check:** done from a fresh Claude Code session: all 5 tools listed and answered (notes in
+  `docs/learnings/m6-mcp.md`).
 - **GPU:** local qwen was approved for the M5 runs only. The machine swaps when Firefox is open; check
   `free -h` before long runs.
-- **Leftovers:** `data/checkpoints.sqlite` holds 10 M4 runs (9 pending); `list_pending_runs` shows them. To
+- **Leftovers:** `data/checkpoints.sqlite` holds 11 M4 runs: 10 pending, 1 done (#12446, whose 2 rows are
+  in `actions`). The M5 handoff said "10 (9 pending)"; recounted with the shared run view in M6.
+  `list_pending_runs` shows the 10. To
   reset, delete the checkpoint file and run `DELETE FROM actions; DELETE FROM runs;`. The k = 10 queue under
   `data/llm_queue/20261208T151826/` is abandoned.
 - **Working style:** unchanged. The user approves each milestone plan; routine calls inside it are mine.
@@ -126,6 +127,9 @@ user's live check from Claude Code, then PR, then the M7 plan.
 - M7 (ship): Docker Compose, README with real numbers only, architecture diagram, demo video.
 
 ## Open questions / pending decisions
+- M6 live check: #11904's title says "8.0.0" but its draft asks for the pytest version. `check_version` reads
+  title + body; the regex only accepts a version next to the word "pytest", so a bare number doesn't count
+  (it could be Python's or a plugin's). Accepting a bare x.y.z in the title is a graph change: dev eval first.
 - M6: earlier `BACKEND=subagent` batches were answered by general-purpose subagents that had Bash and could
   have read the store's labels. Nothing suggests they did, and no headline number comes from those runs (M5
   ran on local qwen), but the M3 subagent dev numbers carry that caveat.
